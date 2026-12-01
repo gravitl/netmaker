@@ -472,7 +472,7 @@ func resetHostOwnerUsernames(ctx context.Context) error {
 func migrateNameserverToAllowAllUsers(ctx context.Context) error {
 	return db.FromContext(ctx).Model(&schema.Nameserver{}).
 		Where("1 = 1").
-		Update("users", datatypes.JSONMap{"*": struct{}{}}).Error
+		Update("users", datatypes.JSONMap{"*": ""}).Error
 }
 
 // migrateIPAllocations backfills the address pools and allocations of the
