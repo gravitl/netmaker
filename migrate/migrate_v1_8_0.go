@@ -61,6 +61,11 @@ func migrateV1_8_0(ctx context.Context) error {
 		return err
 	}
 
+	err = migrateNameserverToAllowAllUsers(ctx)
+	if err != nil {
+		return err
+	}
+
 	// runs after the extclients are migrated, since the addresses of the
 	// extclients are allocated to their ids.
 	return migrateIPAllocations(ctx)
@@ -459,6 +464,46 @@ func resetHostOwnerUsernames(ctx context.Context) error {
 	return db.FromContext(ctx).Model(&schema.Host{}).
 		Where("owner_username <> ''").
 		Update("owner_username", "").Error
+}
+
+// migrateNameserverToAllowAllUsers adds "*" to the users of the existing
+// nameservers, so that they apply to all users by default. Users already set
+// on a nameserver are kept.
+func migrateNameserverToAllowAllUsers(ctx context.Context) error {
+	if !db.FromContext(ctx).Migrator().HasTable(&schema.Nameserver{}) {
+		return nil
+	}
+
+	var nameservers []struct {
+		ID    string
+		Users datatypes.JSONMap
+	}
+	err := db.FromContext(ctx).Model(&schema.Nameserver{}).
+		Select("id", "users").
+		Find(&nameservers).Error
+	if err != nil {
+		return err
+	}
+
+	for _, ns := range nameservers {
+		if _, ok := ns.Users["*"]; ok {
+			continue
+		}
+		users := ns.Users
+		if users == nil {
+			users = make(datatypes.JSONMap)
+		}
+		users["*"] = struct{}{}
+
+		err := db.FromContext(ctx).Model(&schema.Nameserver{}).
+			Where("id = ?", ns.ID).
+			Update("users", users).Error
+		if err != nil {
+			return fmt.Errorf("failed to migrate users of nameserver %s: %w", ns.ID, err)
+		}
+	}
+
+	return nil
 }
 
 // migrateIPAllocations backfills the address pools and allocations of the
