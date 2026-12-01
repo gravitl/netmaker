@@ -466,44 +466,13 @@ func resetHostOwnerUsernames(ctx context.Context) error {
 		Update("owner_username", "").Error
 }
 
-// migrateNameserverToAllowAllUsers adds "*" to the users of the existing
-// nameservers, so that they apply to all users by default. Users already set
-// on a nameserver are kept.
+// migrateNameserverToAllowAllUsers sets the users of the existing nameservers
+// to "*", so that they apply to all users by default. Users were added in
+// v1.8.0, so existing nameservers have none.
 func migrateNameserverToAllowAllUsers(ctx context.Context) error {
-	if !db.FromContext(ctx).Migrator().HasTable(&schema.Nameserver{}) {
-		return nil
-	}
-
-	var nameservers []struct {
-		ID    string
-		Users datatypes.JSONMap
-	}
-	err := db.FromContext(ctx).Model(&schema.Nameserver{}).
-		Select("id", "users").
-		Find(&nameservers).Error
-	if err != nil {
-		return err
-	}
-
-	for _, ns := range nameservers {
-		if _, ok := ns.Users["*"]; ok {
-			continue
-		}
-		users := ns.Users
-		if users == nil {
-			users = make(datatypes.JSONMap)
-		}
-		users["*"] = struct{}{}
-
-		err := db.FromContext(ctx).Model(&schema.Nameserver{}).
-			Where("id = ?", ns.ID).
-			Update("users", users).Error
-		if err != nil {
-			return fmt.Errorf("failed to migrate users of nameserver %s: %w", ns.ID, err)
-		}
-	}
-
-	return nil
+	return db.FromContext(ctx).Model(&schema.Nameserver{}).
+		Where("1 = 1").
+		Update("users", datatypes.JSONMap{"*": struct{}{}}).Error
 }
 
 // migrateIPAllocations backfills the address pools and allocations of the
