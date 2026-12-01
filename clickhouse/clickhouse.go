@@ -23,6 +23,12 @@ var ErrConnNotFound = errors.New("no connection in context")
 //go:embed initdb.d/02_create_flows_table.sql
 var createFlowsTableScript string
 
+//go:embed initdb.d/03_create_connections_table.sql
+var createConnectionsTableScript string
+
+//go:embed initdb.d/04_create_connections_mv.sql
+var createConnectionsMVScript string
+
 func Initialize() error {
 	if ch != nil {
 		return nil
@@ -51,7 +57,20 @@ func Initialize() error {
 
 	err = chConn.Exec(ctx, createFlowsTableScript)
 	if err != nil {
-		return err
+		_ = chConn.Close()
+		return fmt.Errorf("failed to create clickhouse flows table: %w", err)
+	}
+
+	err = chConn.Exec(ctx, createConnectionsTableScript)
+	if err != nil {
+		_ = chConn.Close()
+		return fmt.Errorf("failed to create clickhouse connections table: %w", err)
+	}
+
+	err = chConn.Exec(ctx, createConnectionsMVScript)
+	if err != nil {
+		_ = chConn.Close()
+		return fmt.Errorf("failed to create clickhouse connections materialized view: %w", err)
 	}
 
 	ch = chConn
