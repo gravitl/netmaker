@@ -952,7 +952,7 @@ func updateNode(w http.ResponseWriter, r *http.Request) {
 		g, peerErr := logic.LoadPeerGraph(r.Context())
 		if peerErr != nil {
 			slog.Error("pre-disconnect exit clear: failed to load peer graph", "error", peerErr)
-		} else if pubErr := mq.PublishSingleHostPeerUpdate(r.Context(), g, host, nil, nil, nil, false, nil); pubErr != nil {
+		} else if pubErr := mq.PublishSingleHostPeerUpdate(r.Context(), g, host, nil, nil, nil, false, false, "", nil); pubErr != nil {
 			slog.Error("pre-disconnect exit clear: peer update failed", "host", host.Name, "error", pubErr)
 		} else {
 			time.Sleep(1 * time.Second)
@@ -969,7 +969,7 @@ func updateNode(w http.ResponseWriter, r *http.Request) {
 	updated = true
 	if resetAutoRelayedPeers && len(newNode.AutoRelayedPeers) > 0 {
 		// the node is becoming an internet gateway, so it can no longer be auto relayed.
-		if err := logic.ResetAutoRelayedPeer(r.Context(), newNode); err != nil {
+		if _, err := logic.ResetAutoRelayedPeer(r.Context(), newNode); err != nil {
 			logger.Log(0, r.Header.Get("user"),
 				fmt.Sprintf("failed to reset auto relayed peers for node [ %s ]: %v", nodeid, err))
 			logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
@@ -1024,12 +1024,12 @@ func updateNode(w http.ResponseWriter, r *http.Request) {
 			newNode.RelayedBy = ""
 		}
 		if len(currentNode.AutoRelayedPeers) > 0 {
-			logic.ResetAutoRelayedPeer(r.Context(), &currentNode)
+			_, _ = logic.ResetAutoRelayedPeer(r.Context(), &currentNode)
 		}
 	}
 	if !currentNode.AutoAssignGateway && newNode.AutoAssignGateway {
 		if len(currentNode.AutoRelayedPeers) > 0 {
-			logic.ResetAutoRelayedPeer(r.Context(), &currentNode)
+			_, _ = logic.ResetAutoRelayedPeer(r.Context(), &currentNode)
 		}
 	}
 
@@ -1077,7 +1077,7 @@ func updateNode(w http.ResponseWriter, r *http.Request) {
 		}
 		g, err := logic.LoadPeerGraph(ctx)
 		if err == nil {
-			mq.PublishSingleHostPeerUpdate(ctx, g, host, nil, nil, nil, false, nil)
+			mq.PublishSingleHostPeerUpdate(ctx, g, host, nil, nil, nil, false, false, "", nil)
 		}
 		if servercfg.IsPro && newNode.AutoAssignGateway {
 			mq.HostUpdate(&models.HostUpdate{Action: models.CheckAutoAssignGw, Host: *host, Node: *newNode})

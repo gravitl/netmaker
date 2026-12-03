@@ -65,7 +65,7 @@ func createInternetGw(w http.ResponseWriter, r *http.Request) {
 		_ = logic.SetNodeSelectedInternetEgress(&clientNode, e.ID, clientNode.UseTcpUplink)
 	}
 	if len(node.AutoRelayedPeers) > 0 {
-		if err := logic.ResetAutoRelayedPeer(r.Context(), &node); err != nil {
+		if _, err := logic.ResetAutoRelayedPeer(r.Context(), &node); err != nil {
 			logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
 			return
 		}
@@ -129,7 +129,7 @@ func updateInternetGw(w http.ResponseWriter, r *http.Request) {
 		_ = logic.SetNodeSelectedInternetEgress(&clientNode, e.ID, clientNode.UseTcpUplink)
 	}
 	if len(node.AutoRelayedPeers) > 0 {
-		if err := logic.ResetAutoRelayedPeer(r.Context(), &node); err != nil {
+		if _, err := logic.ResetAutoRelayedPeer(r.Context(), &node); err != nil {
 			logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
 			return
 		}

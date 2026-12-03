@@ -99,7 +99,7 @@ func ValidateRelay(ctx context.Context, relay models.RelayRequest, update bool) 
 			return errors.New("cannot relay a auto relay node (" + relayedNodeID + ")")
 		}
 		if len(relayedNode.AutoRelayedPeers) > 0 {
-			ResetAutoRelayedPeer(ctx, &relayedNode)
+			_, _ = ResetAutoRelayedPeer(ctx, &relayedNode)
 		}
 	}
 	return nil
@@ -237,7 +237,7 @@ func UpdateRelayed(ctx context.Context, currentNode, newNode *models.Node) {
 	if len(updatenodes) > 0 {
 		for _, relayedNode := range updatenodes {
 			node := relayedNode
-			ResetAutoRelayedPeer(ctx, &node)
+			_, _ = ResetAutoRelayedPeer(ctx, &node)
 		}
 	}
 }

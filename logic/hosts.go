@@ -300,7 +300,7 @@ func UpdateHostFromClient(ctx context.Context, newHost, currHost *schema.Host) (
 				continue
 			}
 			if len(node.AutoRelayedPeers) > 0 {
-				ResetAutoRelayedPeer(ctx, &node)
+				_, _ = ResetAutoRelayedPeer(ctx, &node)
 			}
 		}
 	}
@@ -401,7 +401,7 @@ func UpdateHostNode(ctx context.Context, h *schema.Host, newNode *models.Node) (
 		go SetPeerMetricsDisconnected(ctx, newNode.ID.String())
 	}
 	publishPeerUpdate = true
-	ResetAutoRelayedPeer(ctx, newNode)
+	_, _ = ResetAutoRelayedPeer(ctx, newNode)
 	if !wasConnected && newNode.Connected {
 		if err := EnsureAutoExitNode(ctx, h, &currentNode); err != nil {
 			slog.Warn("auto exit node assignment failed", "node", currentNode.ID.String(), "network", currentNode.Network, "error", err)
