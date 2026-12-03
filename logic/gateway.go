@@ -285,7 +285,7 @@ func ValidateInetGwReq(ctx context.Context, node *schema.Node, req models.InetNo
 			return fmt.Errorf("node %s is already using a internet gateway", clientHost.Name)
 		}
 		if len(clientNode.AutoRelayedPeers) > 0 {
-			ResetAutoRelayedPeer(ctx, &clientNode)
+			_, _ = ResetAutoRelayedPeer(ctx, &clientNode)
 		}
 
 		if clientNode.IsRelayed && clientNode.RelayedBy != node.ID {

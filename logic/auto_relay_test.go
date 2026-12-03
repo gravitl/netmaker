@@ -11,12 +11,12 @@ import (
 func TestResetAutoRelayedPeer_EmptyNoOp(t *testing.T) {
 	node := &models.Node{AutoRelayedPeers: nil}
 	node.ID = uuid.New()
-	if err := ResetAutoRelayedPeer(context.Background(), node); err != nil {
+	if _, err := ResetAutoRelayedPeer(context.Background(), node); err != nil {
 		t.Fatalf("expected nil error for empty peers, got %v", err)
 	}
 
 	node.AutoRelayedPeers = map[string]string{}
-	if err := ResetAutoRelayedPeer(context.Background(), node); err != nil {
+	if _, err := ResetAutoRelayedPeer(context.Background(), node); err != nil {
 		t.Fatalf("expected nil error for empty map, got %v", err)
 	}
 }
@@ -24,10 +24,10 @@ func TestResetAutoRelayedPeer_EmptyNoOp(t *testing.T) {
 func TestClearAutoRelayedPeerPair_NilArgs(t *testing.T) {
 	node := &models.Node{}
 	node.ID = uuid.New()
-	if err := ClearAutoRelayedPeerPair(nil, node); err == nil {
+	if _, err := ClearAutoRelayedPeerPair(nil, node); err == nil {
 		t.Fatal("expected error for nil node")
 	}
-	if err := ClearAutoRelayedPeerPair(node, nil); err == nil {
+	if _, err := ClearAutoRelayedPeerPair(node, nil); err == nil {
 		t.Fatal("expected error for nil peer")
 	}
 }

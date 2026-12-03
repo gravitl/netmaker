@@ -362,14 +362,31 @@ func pull(w http.ResponseWriter, r *http.Request) {
 	if resetFailovered {
 		peerHostIDs := make([]uuid.UUID, 0)
 		seenPeerHosts := map[uuid.UUID]struct{}{}
+		peerIDs := make([]string, 0)
 		for _, nodeID := range host.Nodes {
 			node, err := logic.GetNodeByID(nodeID)
 			if err != nil {
 				continue
 			}
 			for peerID := range node.AutoRelayedPeers {
-				peer, peerErr := logic.GetNodeByID(peerID)
-				if peerErr != nil || peer.HostID == uuid.Nil || peer.HostID == host.ID {
+				peerIDs = append(peerIDs, peerID)
+			}
+			affectedHostIDs, _ := logic.ResetAutoRelayedPeer(r.Context(), &node)
+			for _, hid := range affectedHostIDs {
+				if hid == uuid.Nil || hid == host.ID {
+					continue
+				}
+				if _, ok := seenPeerHosts[hid]; ok {
+					continue
+				}
+				seenPeerHosts[hid] = struct{}{}
+				peerHostIDs = append(peerHostIDs, hid)
+			}
+		}
+		peersByID, err := logic.GetNodesByIDs(r.Context(), peerIDs)
+		if err == nil {
+			for _, peer := range peersByID {
+				if peer.HostID == uuid.Nil || peer.HostID == host.ID {
 					continue
 				}
 				if _, ok := seenPeerHosts[peer.HostID]; ok {
@@ -378,7 +395,6 @@ func pull(w http.ResponseWriter, r *http.Request) {
 				seenPeerHosts[peer.HostID] = struct{}{}
 				peerHostIDs = append(peerHostIDs, peer.HostID)
 			}
-			logic.ResetAutoRelayedPeer(r.Context(), &node)
 		}
 		ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
 		go func() {
