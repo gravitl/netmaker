@@ -628,13 +628,19 @@ func getEgressAclRulesForTargetNode(ctx context.Context, targetnode models.Node)
 		if !srcRouted && !dstRouted {
 			continue
 		}
+		// A rule destination is addressed as targetnode sees it, see
+		// getEgressCIDRsForNode. Sources and selected IPs are left as they are.
 		origSrcIP4, origSrcIP6 := getSelectedEgressIPNets(acl.Src)
+		revDstIP4, revDstIP6 := origSrcIP4, origSrcIP6
 		if len(origSrcIP4) == 0 && len(origSrcIP6) == 0 {
 			origSrcIP4, origSrcIP6 = getEgressCIDRs(srcEgresses)
+			revDstIP4, revDstIP6 = getEgressCIDRsForNode(srcEgresses, &targetnode)
 		}
 		dstIP4, dstIP6 := getSelectedEgressIPNets(acl.Dst)
+		dstRealIP4, dstRealIP6 := dstIP4, dstIP6
 		if len(dstIP4) == 0 && len(dstIP6) == 0 {
-			dstIP4, dstIP6 = getEgressCIDRs(dstEgresses)
+			dstIP4, dstIP6 = getEgressCIDRsForNode(dstEgresses, &targetnode)
+			dstRealIP4, dstRealIP6 = getEgressCIDRs(dstEgresses)
 		}
 		srcNat := egressListHasNAT(srcEgresses)
 		dstNat := egressListHasNAT(dstEgresses)
@@ -669,16 +675,16 @@ func getEgressAclRulesForTargetNode(ctx context.Context, targetnode models.Node)
 		appendEgressSiteToSiteRules(rules, acl, acl.AllowedDirection, v4pairs, v6pairs, false)
 
 		if acl.AllowedDirection == models.TrafficDirectionBi {
-			revSrcIP4 := append([]net.IPNet(nil), dstIP4...)
-			revSrcIP6 := append([]net.IPNet(nil), dstIP6...)
+			revSrcIP4 := append([]net.IPNet(nil), dstRealIP4...)
+			revSrcIP6 := append([]net.IPNet(nil), dstRealIP6...)
 			if srcRouted && !dstRouted && dstNat {
 				m4, m6 := meshNetsForEgressRouters(dstEgresses, targetID)
 				if len(m4) > 0 || len(m6) > 0 {
 					revSrcIP4, revSrcIP6 = m4, m6
 				}
 			}
-			revDst4 := append([]net.IPNet(nil), origSrcIP4...)
-			revDst6 := append([]net.IPNet(nil), origSrcIP6...)
+			revDst4 := append([]net.IPNet(nil), revDstIP4...)
+			revDst6 := append([]net.IPNet(nil), revDstIP6...)
 			revSrcIP4 = UniqueIPNetList(revSrcIP4)
 			revSrcIP6 = UniqueIPNetList(revSrcIP6)
 			revDst4 = UniqueIPNetList(revDst4)
@@ -701,6 +707,23 @@ func getEgressCIDRs(egresses []schema.Egress) (ip4 []net.IPNet, ip6 []net.IPNet)
 			continue
 		}
 		AppendEgressPolicyRange(e, e.Range, &ip4, &ip6)
+	}
+	return
+}
+
+// getEgressCIDRsForNode returns the egress ranges as addressed from node:
+// the node that routes an egress sees its real Range (NETMAP translates on that
+// node), every other node a virtual NAT egress by its VirtualRange.
+func getEgressCIDRsForNode(egresses []schema.Egress, node *models.Node) (ip4 []net.IPNet, ip6 []net.IPNet) {
+	for _, e := range egresses {
+		if !e.Status {
+			continue
+		}
+		egressRange := e.Range
+		if !nodeRoutesEgress(node, &e) && e.VirtualRange != "" {
+			egressRange = e.VirtualRange
+		}
+		AppendEgressPolicyRange(e, egressRange, &ip4, &ip6)
 	}
 	return
 }
