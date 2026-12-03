@@ -61,6 +61,11 @@ func migrateV1_8_0(ctx context.Context) error {
 		return err
 	}
 
+	err = migrateNameserverToAllowAllUsers(ctx)
+	if err != nil {
+		return err
+	}
+
 	// runs after the extclients are migrated, since the addresses of the
 	// extclients are allocated to their ids.
 	return migrateIPAllocations(ctx)
@@ -459,6 +464,15 @@ func resetHostOwnerUsernames(ctx context.Context) error {
 	return db.FromContext(ctx).Model(&schema.Host{}).
 		Where("owner_username <> ''").
 		Update("owner_username", "").Error
+}
+
+// migrateNameserverToAllowAllUsers sets the users of the existing nameservers
+// to "*", so that they apply to all users by default. Users were added in
+// v1.8.0, so existing nameservers have none.
+func migrateNameserverToAllowAllUsers(ctx context.Context) error {
+	return db.FromContext(ctx).Model(&schema.Nameserver{}).
+		Where("1 = 1").
+		Update("users", datatypes.JSONMap{"*": ""}).Error
 }
 
 // migrateIPAllocations backfills the address pools and allocations of the
