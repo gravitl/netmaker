@@ -31,6 +31,10 @@ func StopFlowCleanupLoop() {
 	logic.StopHook(flowsCleanupHookID)
 }
 
+// flowTables are the clickhouse tables holding flow data, each partitioned by day
+// (toYYYYMMDD), whose partitions past the retention period CleanupFlows drops.
+var flowTables = []string{"flows", "connections", "sessions_store"}
+
 func CleanupFlows() error {
 	ctx := ch.WithContext(context.Background())
 
@@ -43,18 +47,27 @@ func CleanupFlows() error {
 	if err != nil {
 		return fmt.Errorf("clickhouse connection not available: %w", err)
 	}
+
+	cutoff := time.Now().AddDate(0, 0, -1*retentionPeriod)
+
+	var cleanErr error
+	for _, table := range flowTables {
+		cleanErr = errors.Join(cleanErr, dropPartitionsBefore(ctx, conn, table, cutoff))
+	}
+	return cleanErr
+}
+
+func dropPartitionsBefore(ctx context.Context, conn clickhouse.Conn, table string, cutoff time.Time) error {
 	rows, err := conn.Query(ctx, `
 SELECT DISTINCT parts.partition
 FROM system.parts
-WHERE parts.database = {database:String} AND parts.table = 'flows'
+WHERE parts.database = {database:String} AND parts.table = {table:String}
 ORDER BY parts.partition ASC
-`, clickhouse.Named("database", servercfg.GetClickHouseDB()))
+`, clickhouse.Named("database", servercfg.GetClickHouseDB()), clickhouse.Named("table", table))
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-
-	cutoff := time.Now().AddDate(0, 0, -1*retentionPeriod)
 
 	var cleanErr error
 	for rows.Next() {
@@ -74,8 +87,9 @@ ORDER BY parts.partition ASC
 		if partition.Before(cutoff) {
 			err = conn.Exec(
 				ctx,
-				"ALTER TABLE {database:Identifier}.flows DROP partition {partitionID:String}",
+				"ALTER TABLE {database:Identifier}.{table:Identifier} DROP partition {partitionID:String}",
 				clickhouse.Named("database", servercfg.GetClickHouseDB()),
+				clickhouse.Named("table", table),
 				clickhouse.Named("partitionID", partitionID),
 			)
 			if err != nil {
