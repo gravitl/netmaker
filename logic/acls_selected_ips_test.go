@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -3026,5 +3027,64 @@ func TestGetAclRulesForNode_UniSrcEgressNoEgressDoesNotInflateSrcTags(t *testing
 	}
 	if len(got) != 1 {
 		t.Fatalf("expected exactly one IPList entry (MacBook); got %d: %v", len(got), rule.IPList)
+	}
+}
+
+// Netclient installs AclRules on the input chain only, so a site-to-site leg that
+// stays out of AclRules leaves the router's own address inside its range, e.g. the
+// LAN gateway, dropping peer traffic.
+func TestGetAclRulesForNode_SiteToSiteLegsReachInputChain(t *testing.T) {
+	egressByID, egressByNetwork := getEgressByID, getEgressByNetwork
+	policies, tags := getNetworkAccessDevicePolicies, GetTagMapWithNetworkNodes
+	t.Cleanup(func() {
+		getEgressByID, getEgressByNetwork = egressByID, egressByNetwork
+		getNetworkAccessDevicePolicies, GetTagMapWithNetworkNodes = policies, tags
+	})
+	for _, tc := range []struct {
+		name     string
+		policies []string
+		want     string
+		dstByTag bool
+	}{
+		{"leg reaches AclRules", []string{"site-acl"}, "site-acl#xs0", false},
+		{"sorted-first ID keeps equal legs", []string{"b-acl", "a-acl"}, "a-acl#xs0", false},
+		{"destination routed by tag", []string{"site-acl"}, "site-acl#xs0", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := models.Node{CommonNode: models.CommonNode{ID: uuid.New(), Network: "netmaker"},
+				Tags: map[models.TagID]struct{}{"routers": {}}, EgressDetails: models.EgressDetails{IsEgressGateway: true}}
+			srcE := schema.Egress{ID: "site-a", Status: true, Range: "198.51.100.0/24", Nodes: datatypes.JSONMap{uuid.NewString(): true}}
+			dstE := schema.Egress{ID: "site-b", Status: true, Range: "203.0.113.0/24", Nodes: datatypes.JSONMap{target.ID.String(): true}}
+			if tc.dstByTag {
+				srcE.Nodes, dstE.Nodes, dstE.Tags = datatypes.JSONMap{target.ID.String(): true}, nil, datatypes.JSONMap{"routers": true}
+			}
+			getEgressByID = func(id string) (schema.Egress, error) {
+				return map[string]schema.Egress{"site-a": srcE, "site-b": dstE}[id], nil
+			}
+			getEgressByNetwork = func(string) ([]schema.Egress, error) { return []schema.Egress{srcE, dstE}, nil }
+			GetTagMapWithNetworkNodes = func(context.Context, schema.NetworkID, []models.Node, bool) map[models.TagID][]models.Node {
+				return map[models.TagID][]models.Node{}
+			}
+			getNetworkAccessDevicePolicies = func(context.Context, schema.NetworkID) (acls []models.Acl) {
+				for _, id := range tc.policies {
+					acls = append(acls, models.Acl{ID: id, Enabled: true, AllowedDirection: models.TrafficDirectionUni, Proto: models.ALL,
+						Src: []models.AclPolicyTag{{ID: models.EgressID, Value: "site-a"}},
+						Dst: []models.AclPolicyTag{{ID: models.EgressID, Value: "site-b"}}})
+				}
+				return acls
+			}
+			for i := 0; i < 50; i++ {
+				rules := GetAclRulesForNode(db.WithContext(context.Background()), NewPeerGraph(nil, nil), &target, nil)
+				legs := 0
+				for id := range rules {
+					if strings.HasSuffix(id, "#xs0") {
+						legs++
+					}
+				}
+				if rule := rules[tc.want]; legs != 1 || len(rule.Dst) != 1 || rule.Dst[0].String() != "203.0.113.0/24" {
+					t.Fatalf("call %d: expected only %s to accept the node's own range, got: %+v", i, tc.want, rules)
+				}
+			}
+		})
 	}
 }
