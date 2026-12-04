@@ -3,7 +3,8 @@ CREATE TABLE IF NOT EXISTS connections (
     tenant_id          LowCardinality(String),
     network_id         LowCardinality(String),
     start_hour         DateTime,
-    user_id            LowCardinality(String),
+    src_type           LowCardinality(String),
+    src_id             String,
     src_ip             String,
     dst_ip             String,
     src_port           UInt16,
@@ -15,7 +16,7 @@ CREATE TABLE IF NOT EXISTS connections (
     last_event_at      SimpleAggregateFunction(max, DateTime64(3)),
     ended              SimpleAggregateFunction(max, UInt8),
 
-    -- From the source's (user's) point of view: sent = upload, recv = download.
+    -- From the source's point of view: sent = upload, recv = download.
     -- Unlike flows, where they are relative to the reporting host.
     bytes_sent         SimpleAggregateFunction(max, UInt64),
     bytes_recv         SimpleAggregateFunction(max, UInt64),
@@ -29,4 +30,4 @@ CREATE TABLE IF NOT EXISTS connections (
 )
 ENGINE = AggregatingMergeTree
 PARTITION BY toYYYYMMDD(start_hour)
-ORDER BY (tenant_id, network_id, start_hour, user_id, src_ip, dst_ip, dst_port, protocol, src_port);
+ORDER BY (tenant_id, network_id, start_hour, src_type, src_id, src_ip, dst_ip, dst_port, protocol, src_port);

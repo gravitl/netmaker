@@ -4,7 +4,8 @@ SELECT
     tenant_id,
     network_id,
     toStartOfHour(start_ts)                                                                AS start_hour,
-    src_entity_id                                                                          AS user_id,
+    src_type,
+    src_entity_id                                                                          AS src_id,
     src_ip,
     dst_ip,
     src_port,
@@ -23,7 +24,7 @@ SELECT
     )                                                                                      AS dst_label,
     CAST(groupUniqArray((host_id, host_name)) AS Array(Tuple(host_id String, host_name String))) AS reported_by
 FROM flows
-WHERE src_type = 'user'
+WHERE src_type IN ('user', 'node', 'extclient')
 GROUP BY
-    tenant_id, network_id, start_hour, user_id,
+    tenant_id, network_id, start_hour, src_type, src_id,
     src_ip, dst_ip, src_port, dst_port, protocol;
