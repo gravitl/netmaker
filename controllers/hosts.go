@@ -426,6 +426,8 @@ func pull(w http.ResponseWriter, r *http.Request) {
 // @Param       hostid path string true "Host ID"
 // @Param       body body models.ApiHost true "New host data"
 // @Success     200 {object} models.ApiHost
+// @Failure     400 {object} models.ErrorResponse
+// @Failure     403 {object} models.ErrorResponse
 // @Failure     500 {object} models.ErrorResponse
 func updateHost(w http.ResponseWriter, r *http.Request) {
 	var newHostData models.ApiHost
