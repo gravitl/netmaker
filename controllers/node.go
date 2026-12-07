@@ -559,6 +559,12 @@ func getNode(w http.ResponseWriter, r *http.Request) {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "badrequest"))
 		return
 	}
+
+	if callerHostID := r.Header.Get(hostIDHeader); callerHostID != logic.MasterUser &&
+		node.HostID.String() != callerHostID {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(errHostForbidden, logic.Forbidden))
+		return
+	}
 	host := &schema.Host{
 		ID: node.HostID,
 	}

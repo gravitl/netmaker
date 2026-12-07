@@ -675,6 +675,7 @@ func createNetwork(w http.ResponseWriter, r *http.Request) {
 // @Produce     json
 // @Success     200 {object} schema.Network
 // @Failure     400 {object} models.ErrorResponse
+// @Failure     403 {object} models.ErrorResponse
 func updateNetwork(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
@@ -689,11 +690,26 @@ func updateNetwork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	currNet := &schema.Network{Name: payload.Name}
+	urlNetName := mux.Vars(r)["networkname"]
+	if payload.Name != "" && payload.Name != urlNetName {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(
+			errors.New("network name in request body does not match network name in url"),
+			logic.BadReq,
+		))
+		return
+	}
+	payload.Name = urlNetName
+
+	currNet := &schema.Network{Name: urlNetName}
 	err = currNet.Get(r.Context())
 	if err != nil {
 		slog.Info("error fetching network", "user", r.Header.Get("user"), "err", err)
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "badrequest"))
+		return
+	}
+
+	if err := logic.EnforceAPIKeyNetworkIfPresent(r.Context(), currNet.Name, schema.APIKeyPermissionModify); err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New(logic.Forbidden_Msg), logic.Forbidden))
 		return
 	}
 	err = logic.UpdateNetwork(r.Context(), currNet, &payload)
