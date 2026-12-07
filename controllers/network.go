@@ -692,7 +692,7 @@ func updateNetwork(w http.ResponseWriter, r *http.Request) {
 	urlNetName := mux.Vars(r)["networkname"]
 	if payload.Name != "" && payload.Name != urlNetName {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(
-			errors.New("netid in request body does not match network in url"),
+			errors.New("network name in request body does not match network name in url"),
 			logic.BadReq,
 		))
 		return
