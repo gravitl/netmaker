@@ -436,7 +436,17 @@ func updateHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	hostID, err := uuid.Parse(newHostData.ID)
+	urlHostID := mux.Vars(r)["hostid"]
+	if newHostData.ID != "" && newHostData.ID != urlHostID {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(
+			errors.New("host id in request body does not match host id in url"),
+			logic.BadReq,
+		))
+		return
+	}
+	newHostData.ID = urlHostID
+
+	hostID, err := uuid.Parse(urlHostID)
 	if err != nil {
 		err = fmt.Errorf("failed to parse host id: %w", err)
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.BadReq))
@@ -451,6 +461,11 @@ func updateHost(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		logger.Log(0, r.Header.Get("user"), "failed to update a host:", err.Error())
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
+		return
+	}
+
+	if !logic.HostInAPIKeyScope(r.Context(), currHost.ID.String(), schema.APIKeyPermissionModify) {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New(logic.Forbidden_Msg), logic.Forbidden))
 		return
 	}
 
