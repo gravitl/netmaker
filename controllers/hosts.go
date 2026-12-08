@@ -307,12 +307,22 @@ func listHosts(w http.ResponseWriter, r *http.Request) {
 		totalPages = 1
 	}
 
+	filters := make(map[string][]string)
+	for _, field := range []string{"os", "version"} {
+		filters[field], err = (&schema.Host{}).ListDistinct(r.Context(), field)
+		if err != nil {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
+			return
+		}
+	}
+
 	response := models.PaginatedResponse{
 		Data:       apiHosts,
 		Page:       page,
 		PerPage:    pageSize,
 		Total:      total,
 		TotalPages: totalPages,
+		Metadata:   &models.Metadata{Filters: filters},
 	}
 
 	logic.ReturnSuccessResponseWithJson(w, r, response, "fetched hosts")
