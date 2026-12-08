@@ -142,6 +142,11 @@ type PaginatedResponse struct {
 	PerPage    int         `json:"per_page"`
 	Total      int         `json:"total"`
 	TotalPages int         `json:"total_pages"`
+	Metadata   *Metadata   `json:"metadata,omitempty"`
+}
+
+type Metadata struct {
+	Filters map[string][]string `json:"filters"`
 }
 
 // OnboardingStatus tells the UI whether to show the first-network onboarding flow.
@@ -514,10 +519,10 @@ type BulkDeleteResponse struct {
 // Set Count to create that many clients with generated IDs, or set Clients to
 // create those specific configs. Exactly one of the two is required.
 type BulkCreateExtClientRequest struct {
-	IngressGatewayID string             `json:"gateway_id"`
-	Count            int                `json:"count,omitempty"`
-	Clients          []CustomExtClient  `json:"clients,omitempty"`
-	Tags             []string           `json:"tags,omitempty"`
+	IngressGatewayID string            `json:"gateway_id"`
+	Count            int               `json:"count,omitempty"`
+	Clients          []CustomExtClient `json:"clients,omitempty"`
+	Tags             []string          `json:"tags,omitempty"`
 }
 
 // BulkCreateExtClientError reports a single failed item in a bulk create.
