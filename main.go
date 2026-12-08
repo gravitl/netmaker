@@ -148,10 +148,10 @@ func initialize() { // Client Mode Prereq Check
 	// Only run migrations on master pod to avoid conflicts in HA setup
 	if servercfg.IsMasterPod() {
 		err = migrate.ToSQLSchema()
-		if errors.Is(err, migrate.ErrMigrationV170Required) {
+		if errors.Is(err, migrate.ErrMigrationV180Required) {
 			logger.FatalLog(
-				"Only v1.7.0 can upgrade directly to v1.8.0.\n" +
-					"Upgrade your Netmaker server first to v1.7.0 before upgrading to v1.8.0",
+				"Only v1.8.0 can upgrade directly to v1.8.5.\n" +
+					"Upgrade your Netmaker server first to v1.8.0 before upgrading to v1.8.5",
 			)
 		} else if err != nil {
 			logger.FatalLog("schema migration failed: ", err.Error())

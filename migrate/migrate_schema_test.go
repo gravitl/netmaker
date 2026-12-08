@@ -21,40 +21,43 @@ func setupMigrationTest(t *testing.T) context.Context {
 
 	orchestrator.InitializeRepository(extensions.NewCEFactory())
 
-	ctx := db.WithContext(context.Background())
-	require.NoError(t, ensureLegacyUserColumns(ctx))
-
-	return ctx
+	return db.WithContext(context.Background())
 }
 
-func TestGetNetworkByNameForMigration(t *testing.T) {
-	ctx := setupMigrationTest(t)
-
-	network := &schema.Network{
-		Name:         "orphan-net",
-		AddressRange: "10.1.0.0/24",
-	}
-	require.NoError(t, network.Create(ctx))
-
-	got, err := getNetworkByNameForMigration(ctx, "orphan-net")
-	require.NoError(t, err)
-	assert.Equal(t, network.ID, got.ID)
-	assert.Empty(t, got.TenantID)
-
-	_, err = getNetworkByNameForMigration(ctx, "missing-net")
-	require.Error(t, err)
-}
-
-func TestToSQLSchema_RequiresV170(t *testing.T) {
+func TestToSQLSchema_RequiresV180(t *testing.T) {
 	ctx := setupMigrationTest(t)
 
 	admin := &schema.User{Username: "admin"}
 	require.NoError(t, admin.Create(ctx))
 
 	err := ToSQLSchema()
-	require.ErrorIs(t, err, ErrMigrationV170Required)
+	require.ErrorIs(t, err, ErrMigrationV180Required)
 
-	completed, err := migrationJobCompleted(ctx, migrationJobV180)
+	completed, err := migrationJobCompleted(ctx, migrationJobV185)
 	require.NoError(t, err)
-	assert.False(t, completed, "v1.8.0 migration must not run before v1.7.0 completes")
+	assert.False(t, completed, "v1.8.5 migration must not run before v1.8.0 completes")
+}
+
+func TestToSQLSchema_RunsV185AfterV180(t *testing.T) {
+	ctx := setupMigrationTest(t)
+
+	admin := &schema.User{Username: "admin"}
+	require.NoError(t, admin.Create(ctx))
+	require.NoError(t, (&schema.Job{ID: migrationJobV180}).Create(ctx))
+
+	require.NoError(t, ToSQLSchema())
+
+	completed, err := migrationJobCompleted(ctx, migrationJobV185)
+	require.NoError(t, err)
+	assert.True(t, completed)
+}
+
+func TestToSQLSchema_NewDeploymentSkipsV180Check(t *testing.T) {
+	ctx := setupMigrationTest(t)
+
+	require.NoError(t, ToSQLSchema())
+
+	completed, err := migrationJobCompleted(ctx, migrationJobV185)
+	require.NoError(t, err)
+	assert.True(t, completed)
 }
