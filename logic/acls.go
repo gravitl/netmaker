@@ -847,16 +847,6 @@ func getEgressAclRulesForTargetNode(ctx context.Context, targetnode models.Node)
 	return rules
 }
 
-func getEgressCIDRs(egresses []schema.Egress) (ip4 []net.IPNet, ip6 []net.IPNet) {
-	for _, e := range egresses {
-		if !e.Status {
-			continue
-		}
-		AppendEgressPolicyRange(e, e.Range, &ip4, &ip6)
-	}
-	return
-}
-
 // AppendEgressPolicyRange appends CIDRs for ACL/firewall from an egress.
 // Internet egress stores Range as "*" which is not a CIDR; expand to 0.0.0.0/0
 // and ::/0 so internet policies actually install destinations on the exit node.

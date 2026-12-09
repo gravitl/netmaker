@@ -752,6 +752,16 @@ func TestGetEgressAclRulesForTargetNode_UniSkipsUninvolvedNodes(t *testing.T) {
 	}
 }
 
+func getEgressCIDRs(egresses []schema.Egress) (ip4 []net.IPNet, ip6 []net.IPNet) {
+	for _, e := range egresses {
+		if !e.Status {
+			continue
+		}
+		AppendEgressPolicyRange(e, e.Range, &ip4, &ip6)
+	}
+	return
+}
+
 func TestGetEgressCIDRs_ReturnsV4AndV6Ranges(t *testing.T) {
 	egresses := []schema.Egress{
 		{Status: true, Range: "10.10.0.0/24"},
