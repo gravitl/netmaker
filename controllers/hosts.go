@@ -360,15 +360,49 @@ func pull(w http.ResponseWriter, r *http.Request) {
 	resetFailovered := r.URL.Query().Get("reset_failovered") == "true"
 	refresh := r.URL.Query().Get("refresh") == "true"
 	if resetFailovered {
+		peerHostIDs := make([]uuid.UUID, 0)
+		seenPeerHosts := map[uuid.UUID]struct{}{}
+		peerIDs := make([]string, 0)
 		for _, nodeID := range host.Nodes {
 			node, err := logic.GetNodeByID(nodeID)
 			if err != nil {
 				continue
 			}
-			logic.ResetAutoRelayedPeer(r.Context(), &node)
+			for peerID := range node.AutoRelayedPeers {
+				peerIDs = append(peerIDs, peerID)
+			}
+			affectedHostIDs, _ := logic.ResetAutoRelayedPeer(r.Context(), &node)
+			for _, hid := range affectedHostIDs {
+				if hid == uuid.Nil || hid == host.ID {
+					continue
+				}
+				if _, ok := seenPeerHosts[hid]; ok {
+					continue
+				}
+				seenPeerHosts[hid] = struct{}{}
+				peerHostIDs = append(peerHostIDs, hid)
+			}
+		}
+		peersByID, err := logic.GetNodesByIDs(r.Context(), peerIDs)
+		if err == nil {
+			for _, peer := range peersByID {
+				if peer.HostID == uuid.Nil || peer.HostID == host.ID {
+					continue
+				}
+				if _, ok := seenPeerHosts[peer.HostID]; ok {
+					continue
+				}
+				seenPeerHosts[peer.HostID] = struct{}{}
+				peerHostIDs = append(peerHostIDs, peer.HostID)
+			}
 		}
 		ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
-		go mq.PublishPeerUpdate(ctx, false)
+		go func() {
+			_ = mq.PublishPeerUpdateToHostForAutoRelay(ctx, true, host.ID)
+			if len(peerHostIDs) > 0 {
+				_ = mq.PublishPeerUpdateToHostsForAutoRelay(ctx, host.ID, peerHostIDs...)
+			}
+		}()
 	}
 
 	hPU, ok := logic.GetCachedHostPeerUpdate(r.Context(), hostID.String())
@@ -410,6 +444,7 @@ func pull(w http.ResponseWriter, r *http.Request) {
 		GwNodes:                 hPU.GwNodes,
 		AddressIdentityMap:      hPU.AddressIdentityMap,
 		SshAuthorizedIdentities: hPU.SshAuthorizedIdentities,
+		ClearAutoRelayThrottle:  resetFailovered,
 	}
 
 	logger.Log(1, hostIDStr, host.Name, "completed a pull")
@@ -426,6 +461,8 @@ func pull(w http.ResponseWriter, r *http.Request) {
 // @Param       hostid path string true "Host ID"
 // @Param       body body models.ApiHost true "New host data"
 // @Success     200 {object} models.ApiHost
+// @Failure     400 {object} models.ErrorResponse
+// @Failure     403 {object} models.ErrorResponse
 // @Failure     500 {object} models.ErrorResponse
 func updateHost(w http.ResponseWriter, r *http.Request) {
 	var newHostData models.ApiHost
@@ -436,10 +473,27 @@ func updateHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	hostID, err := uuid.Parse(newHostData.ID)
+	urlHostID := mux.Vars(r)["hostid"]
+	if newHostData.ID != "" && newHostData.ID != urlHostID {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(
+			errors.New("host id in request body does not match host id in url"),
+			logic.BadReq,
+		))
+		return
+	}
+
+	hostID, err := uuid.Parse(urlHostID)
 	if err != nil {
 		err = fmt.Errorf("failed to parse host id: %w", err)
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.BadReq))
+		return
+	}
+	newHostData.ID = hostID.String()
+
+	// authorize before looking the host up, so out-of-scope callers
+	// cannot probe which host ids exist.
+	if !logic.HostInAPIKeyScope(r.Context(), hostID.String(), schema.APIKeyPermissionModify) {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New(logic.Forbidden_Msg), logic.Forbidden))
 		return
 	}
 
@@ -450,7 +504,11 @@ func updateHost(w http.ResponseWriter, r *http.Request) {
 	err = currHost.Get(r.Context())
 	if err != nil {
 		logger.Log(0, r.Header.Get("user"), "failed to update a host:", err.Error())
-		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("host not found"), logic.BadReq))
+		} else {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("failed to fetch host"), logic.Internal))
+		}
 		return
 	}
 
@@ -667,7 +725,7 @@ func hostUpdateFallback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case models.UpdateNode:
-		sendDeletedNodeUpdate, sendPeerUpdate = logic.UpdateHostNode(r.Context(), &hostUpdate.Host, &hostUpdate.Node)
+		sendDeletedNodeUpdate, sendPeerUpdate = logic.UpdateHostNode(r.Context(), currentHost, &hostUpdate.Node)
 		reassignGwClients = !hostUpdate.Node.Connected
 	case models.UpdateMetrics:
 		nodeID := hostUpdate.Node.ID.String()

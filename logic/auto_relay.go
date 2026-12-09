@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 
+	"github.com/google/uuid"
 	"github.com/gravitl/netmaker/db"
 	"github.com/gravitl/netmaker/db/expr"
 	"github.com/gravitl/netmaker/logger"
@@ -85,21 +86,24 @@ func DoesAutoRelayExist(ctx context.Context, network string) (autoRelayNodes []m
 	return
 }
 
-// ResetAutoRelayedPeer - removes auto relayed over node from network peers
-func ResetAutoRelayedPeer(ctx context.Context, autoRelayedNode *models.Node) error {
+// ResetAutoRelayedPeer removes auto-relayed peer mappings for autoRelayedNode and
+// the reverse entries on network peers. It returns the HostIDs of peers whose
+// AutoRelayedPeers entry was deleted so callers can target peer updates.
+func ResetAutoRelayedPeer(ctx context.Context, autoRelayedNode *models.Node) ([]uuid.UUID, error) {
 	if len(autoRelayedNode.AutoRelayedPeers) == 0 {
-		return nil
+		return nil, nil
 	}
 	nodes, err := GetNetworkNodes(ctx, autoRelayedNode.Network)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	autoRelayedNode.AutoRelayedPeers = make(map[string]string)
 	err = UpsertNode(autoRelayedNode)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	nodeIDStr := autoRelayedNode.ID.String()
+	affectedHostIDs := make([]uuid.UUID, 0)
 	for _, node := range nodes {
 		if node.AutoRelayedPeers == nil || node.ID == autoRelayedNode.ID {
 			continue
@@ -109,8 +113,75 @@ func ResetAutoRelayedPeer(ctx context.Context, autoRelayedNode *models.Node) err
 		}
 		delete(node.AutoRelayedPeers, nodeIDStr)
 		UpsertNode(&node)
+		if node.HostID != uuid.Nil {
+			affectedHostIDs = append(affectedHostIDs, node.HostID)
+		}
 	}
-	return nil
+	return affectedHostIDs, nil
+}
+
+// removeAutoRelayedPeerPairFromMaps clears the bidirectional auto-relayed peer entries in memory.
+func removeAutoRelayedPeerPairFromMaps(node, peer *models.Node) {
+	if node == nil || peer == nil {
+		return
+	}
+	if node.AutoRelayedPeers != nil {
+		delete(node.AutoRelayedPeers, peer.ID.String())
+	}
+	if peer.AutoRelayedPeers != nil {
+		delete(peer.AutoRelayedPeers, node.ID.String())
+	}
+}
+
+// ClearAutoRelayedPeerPairResult reports which sides of a pair clear were
+// persisted. Callers should issue peer updates for every cleared side even
+// when Err is non-nil (partial failure), so hosts are not left with stale
+// auto-relay state for a pairing the DB no longer contains.
+type ClearAutoRelayedPeerPairResult struct {
+	NodeCleared bool
+	PeerCleared bool
+}
+
+// ClearAutoRelayedPeerPair removes the mutual auto-relayed peer mapping between
+// node and peer. Each side is written with a targeted JSON-key remove
+// (schema.Node.RemoveAutoRelayedPeer), matching SetAutoRelayCtx / SetAutoRelayedPeer,
+// so concurrent pair updates on the same node never race or clobber each other's
+// key (or any unrelated column). Both removes run in one DB transaction so either
+// both keys are cleared or neither. On success both NodeCleared and PeerCleared
+// are true; on failure both are false (the transaction rolls back). The result
+// type exists so callers can still notify whichever side persisted if a future
+// or fallback path reports a partial clear.
+func ClearAutoRelayedPeerPair(node, peer *models.Node) (ClearAutoRelayedPeerPairResult, error) {
+	if node == nil || peer == nil {
+		return ClearAutoRelayedPeerPairResult{}, errors.New("node and peer are required")
+	}
+	removeAutoRelayedPeerPairFromMaps(node, peer)
+
+	txCtx := db.BeginTx(db.WithContext(context.TODO()))
+	tx := db.FromContext(txCtx)
+	if tx.Error != nil {
+		return ClearAutoRelayedPeerPairResult{}, tx.Error
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	_node := &schema.Node{ID: node.ID.String()}
+	if err := _node.RemoveAutoRelayedPeer(txCtx, peer.ID.String()); err != nil {
+		return ClearAutoRelayedPeerPairResult{}, err
+	}
+	_peer := &schema.Node{ID: peer.ID.String()}
+	if err := _peer.RemoveAutoRelayedPeer(txCtx, node.ID.String()); err != nil {
+		return ClearAutoRelayedPeerPairResult{}, err
+	}
+	if err := tx.Commit().Error; err != nil {
+		return ClearAutoRelayedPeerPairResult{}, err
+	}
+	committed = true
+	return ClearAutoRelayedPeerPairResult{NodeCleared: true, PeerCleared: true}, nil
 }
 
 func ResetAutoRelay(ctx context.Context, autoRelayNode *models.Node) error {

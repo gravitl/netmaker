@@ -556,6 +556,17 @@ func (n *Node) SetAutoRelayedPeer(ctx context.Context, peerID, autoRelayGwID str
 		Error
 }
 
+// RemoveAutoRelayedPeer deletes a single peerID key from auto_relayed_peers
+// without rewriting the rest of the map (or any other column), matching
+// SetAutoRelayedPeer so concurrent pair updates on the same node cannot
+// clobber each other.
+func (n *Node) RemoveAutoRelayedPeer(ctx context.Context, peerID string) error {
+	return db.FromContext(ctx).Model(&Node{}).
+		Where("id = ?", n.ID).
+		UpdateColumn("auto_relayed_peers", expr.Remove("auto_relayed_peers", peerID)).
+		Error
+}
+
 func (n *Node) ResetAutoRelayedPeers(ctx context.Context) error {
 	if n.NetworkID == "" {
 		return fmt.Errorf("network_id not set")

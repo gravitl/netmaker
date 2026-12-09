@@ -314,7 +314,7 @@ func cleanupNodeReferences(ctx context.Context, node *models.Node) {
 	// network. RelayedBy may already be cleared while orphan map keys remain.
 	RemoveNodeFromAllGatewayRelays(ctx, node.Network, node.ID.String())
 	if len(node.AutoRelayedPeers) > 0 {
-		ResetAutoRelayedPeer(ctx, node)
+		_, _ = ResetAutoRelayedPeer(ctx, node)
 	}
 	if node.IsRelay {
 		SetRelayedNodes(false, node.ID.String(), node.RelayedNodes)
