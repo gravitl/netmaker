@@ -271,7 +271,7 @@ func listHosts(w http.ResponseWriter, r *http.Request) {
 		r.Context(),
 		dbtypes.WithFilter("os", osFilters...),
 		dbtypes.WithFilter("version", versionFilters...),
-		dbtypes.WithSearchQuery(q, "id", "name", "public_key", expr.ByteaField("endpoint_ip"), expr.ByteaField("endpoint_ipv6")),
+		dbtypes.WithSearchQuery(q, "id", "name", "public_key", "version", expr.ByteaField("endpoint_ip"), expr.ByteaField("endpoint_ipv6")),
 		schema.ExcludeHostsInNetworks(r.Context(), notInNetworkIDs...),
 		dbtypes.WithFilter("owner_username", ownerFilters...),
 		dbtypes.InAscOrder("name"),
@@ -293,7 +293,7 @@ func listHosts(w http.ResponseWriter, r *http.Request) {
 		r.Context(),
 		dbtypes.WithFilter("os", osFilters...),
 		dbtypes.WithFilter("version", versionFilters...),
-		dbtypes.WithSearchQuery(q, "id", "name", "public_key", expr.ByteaField("endpoint_ip"), expr.ByteaField("endpoint_ipv6")),
+		dbtypes.WithSearchQuery(q, "id", "name", "public_key", "version", expr.ByteaField("endpoint_ip"), expr.ByteaField("endpoint_ipv6")),
 		schema.ExcludeHostsInNetworks(r.Context(), notInNetworkIDs...),
 		dbtypes.WithFilter("owner_username", ownerFilters...),
 	)
