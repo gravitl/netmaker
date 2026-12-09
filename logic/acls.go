@@ -797,35 +797,6 @@ func getEgressAclRulesForTargetNode(ctx context.Context, targetnode models.Node)
 		seenRev6 := make(map[string]struct{})
 		var fwd4, fwd6, rev4, rev6 []struct{ Src, Dst net.IPNet }
 
-<<<<<<< HEAD
-		fwdSrcIP4 = UniqueIPNetList(fwdSrcIP4)
-		fwdSrcIP6 = UniqueIPNetList(fwdSrcIP6)
-		dstIP4 = UniqueIPNetList(dstIP4)
-		dstIP6 = UniqueIPNetList(dstIP6)
-
-		if len(fwdSrcIP4) == 0 && len(fwdSrcIP6) == 0 {
-			continue
-		}
-		if len(dstIP4) == 0 && len(dstIP6) == 0 {
-			continue
-		}
-
-		v4pairs := crossSiteEgressIPNetPairs(fwdSrcIP4, dstIP4)
-		v6pairs := crossSiteEgressIPNetPairs(fwdSrcIP6, dstIP6)
-		if len(v4pairs) == 0 && len(v6pairs) == 0 {
-			continue
-		}
-
-		appendEgressSiteToSiteRules(rules, acl, acl.AllowedDirection, v4pairs, v6pairs, false)
-
-		if acl.AllowedDirection == schema.TrafficDirectionBi {
-			revSrcIP4 := append([]net.IPNet(nil), dstIP4...)
-			revSrcIP6 := append([]net.IPNet(nil), dstIP6...)
-			if srcRouted && !dstRouted && dstNat {
-				m4, m6 := meshNetsForEgressRouters(dstEgresses, targetID)
-				if len(m4) > 0 || len(m6) > 0 {
-					revSrcIP4, revSrcIP6 = m4, m6
-=======
 		for _, srcE := range srcEgresses {
 			srcRouters := routersOf(srcE)
 			_, srcHere := srcRouters[targetID]
@@ -834,7 +805,6 @@ func getEgressAclRulesForTargetNode(ctx context.Context, targetnode models.Node)
 				_, dstHere := dstRouters[targetID]
 				if !egressPairLeavesNode(srcE, dstE, srcRouters, dstRouters, targetID) {
 					continue
->>>>>>> 7b84257f54752216987c470f82f02e1e89b4013b
 				}
 				src4, src6 := egressSideCIDRs(rangesOf(srcE), selSrc4, selSrc6)
 				dst4, dst6 := egressSideCIDRs(rangesOf(dstE), selDst4, selDst6)
@@ -850,7 +820,7 @@ func getEgressAclRulesForTargetNode(ctx context.Context, targetnode models.Node)
 				fwd4 = appendUniqueIPNetPairs(fwd4, crossSiteEgressIPNetPairs(fwdSrc4, dst4), seenFwd4)
 				fwd6 = appendUniqueIPNetPairs(fwd6, crossSiteEgressIPNetPairs(fwdSrc6, dst6), seenFwd6)
 
-				if acl.AllowedDirection != models.TrafficDirectionBi {
+				if acl.AllowedDirection != schema.TrafficDirectionBi {
 					continue
 				}
 				revSrc4, revSrc6 := dst4, dst6
@@ -864,18 +834,14 @@ func getEgressAclRulesForTargetNode(ctx context.Context, targetnode models.Node)
 				rev4 = appendUniqueIPNetPairs(rev4, crossSiteEgressIPNetPairs(revSrc4, src4), seenRev4)
 				rev6 = appendUniqueIPNetPairs(rev6, crossSiteEgressIPNetPairs(revSrc6, src6), seenRev6)
 			}
-<<<<<<< HEAD
-			appendEgressSiteToSiteRules(rules, acl, schema.TrafficDirectionUni, revV4, revV6, true)
-=======
 		}
 
 		if len(fwd4) == 0 && len(fwd6) == 0 && len(rev4) == 0 && len(rev6) == 0 {
 			continue
 		}
 		appendEgressSiteToSiteRules(rules, acl, acl.AllowedDirection, fwd4, fwd6, false)
-		if acl.AllowedDirection == models.TrafficDirectionBi {
-			appendEgressSiteToSiteRules(rules, acl, models.TrafficDirectionUni, rev4, rev6, true)
->>>>>>> 7b84257f54752216987c470f82f02e1e89b4013b
+		if acl.AllowedDirection == schema.TrafficDirectionBi {
+			appendEgressSiteToSiteRules(rules, acl, schema.TrafficDirectionUni, rev4, rev6, true)
 		}
 	}
 	return rules
