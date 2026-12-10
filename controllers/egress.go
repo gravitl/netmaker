@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"github.com/gravitl/netmaker/db"
+	dbtypes "github.com/gravitl/netmaker/db/types"
 	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/logic"
 	"github.com/gravitl/netmaker/middleware"
@@ -20,12 +23,14 @@ import (
 	"github.com/gravitl/netmaker/scope"
 	"github.com/gravitl/netmaker/servercfg"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func egressHandlers(r *mux.Router) {
 	r.HandleFunc("/api/v1/egress/presets", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(getEgressPresets)))).Methods(http.MethodGet)
 	r.HandleFunc("/api/v1/egress", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(createEgress)))).Methods(http.MethodPost).Queries("network", "{network}")
 	r.HandleFunc("/api/v1/egress", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(listEgress)))).Methods(http.MethodGet).Queries("network", "{network}")
+	r.HandleFunc("/api/v2/egress", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(listEgressPaginated)))).Methods(http.MethodGet)
 	r.HandleFunc("/api/v1/egress", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(updateEgress)))).Methods(http.MethodPut).Queries("network", "{network}")
 	r.HandleFunc("/api/v1/egress", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(deleteEgress)))).Methods(http.MethodDelete).Queries("network", "{network}")
 }
@@ -275,6 +280,100 @@ func listEgress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logic.ReturnSuccessResponseWithJson(w, r, list, "fetched egress resource list")
+}
+
+// @Summary     List egress resources (paginated)
+// @Router      /api/v2/egress [get]
+// @Tags        Egress
+// @Security    oauth
+// @Produce     json
+// @Param       network query string true "Network ID"
+// @Param       status query []string false "Filter by status" Enums(active, inactive)
+// @Param       nat query []string false "Filter by NAT mode" Enums(disabled, direct, virtual)
+// @Param       route_type query []string false "Filter by route type" Enums(site, apps, internet)
+// @Param       q query string false "Search across name, description, range, virtual range and domains"
+// @Param       page query int false "Page number"
+// @Param       per_page query int false "Items per page"
+// @Success     200 {object} models.PaginatedResponse
+// @Failure     400 {object} models.ErrorResponse
+// @Failure     500 {object} models.ErrorResponse
+func listEgressPaginated(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	network := query.Get("network")
+	if network == "" {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network is required"), logic.BadReq))
+		return
+	}
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	page = max(page, 1)
+	perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+	if perPage < 1 || perPage > 100 {
+		perPage = 10
+	}
+
+	var statusFilter, typeFilter []interface{}
+	for _, status := range query["status"] {
+		switch status {
+		case "active":
+			statusFilter = append(statusFilter, true)
+		case "inactive":
+			statusFilter = append(statusFilter, false)
+		}
+	}
+	for _, routeType := range query["route_type"] {
+		switch routeType {
+		case "site":
+			typeFilter = append(typeFilter, schema.EgressTypeCIDR)
+		case "apps":
+			typeFilter = append(typeFilter, schema.EgressTypeApp, schema.EgressTypeDomain)
+		case "internet":
+			typeFilter = append(typeFilter, schema.EgressTypeInternet)
+		}
+	}
+	filters := []dbtypes.Option{
+		dbtypes.WithFilter("status", statusFilter...),
+		dbtypes.WithFilter("egress_type", typeFilter...),
+		egressNATFilter(query["nat"]),
+		dbtypes.WithSearchQuery(query.Get("q"), "name", "description", "range", "virtual_range", "domains"),
+	}
+
+	e := schema.Egress{Network: network}
+	list, err := e.ListByNetwork(r.Context(), append(filters, dbtypes.InDescOrder("created_at"), dbtypes.WithPagination(page, perPage))...)
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(fmt.Errorf("error listing egress resources: %w", err), logic.Internal))
+		return
+	}
+	total, err := e.CountByNetwork(r.Context(), filters...)
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(fmt.Errorf("error counting egress resources: %w", err), logic.Internal))
+		return
+	}
+	logic.ReturnSuccessResponseWithJson(w, r, models.PaginatedResponse{Data: list, Page: page, PerPage: perPage, Total: total, TotalPages: max(1, (total+perPage-1)/perPage)}, "fetched egress resource list")
+}
+
+// egressNATFilter matches any of the given NAT modes: disabled, direct or virtual.
+func egressNATFilter(modes []string) dbtypes.Option {
+	return func(tx *gorm.DB) *gorm.DB {
+		var conds []string
+		var args []interface{}
+		for _, mode := range modes {
+			switch mode {
+			case "disabled":
+				conds = append(conds, "nat = ?")
+				args = append(args, false)
+			case "direct":
+				conds = append(conds, "(nat = ? AND mode <> ?)")
+				args = append(args, true, schema.VirtualNAT)
+			case "virtual":
+				conds = append(conds, "(nat = ? AND mode = ?)")
+				args = append(args, true, schema.VirtualNAT)
+			}
+		}
+		if len(conds) == 0 {
+			return tx
+		}
+		return tx.Where("("+strings.Join(conds, " OR ")+")", args...)
+	}
 }
 
 // @Summary     Update Egress Resource

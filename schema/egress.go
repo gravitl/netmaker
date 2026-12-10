@@ -9,6 +9,7 @@ import (
 	dbtypes "github.com/gravitl/netmaker/db/types"
 	"github.com/gravitl/netmaker/scope"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 const egressTable = "egresses"
@@ -129,13 +130,26 @@ func (e *Egress) ListAll(ctx context.Context) (egs []Egress, err error) {
 	return
 }
 
-func (e *Egress) ListByNetwork(ctx context.Context) (egs []Egress, err error) {
+func (e *Egress) ListByNetwork(ctx context.Context, options ...dbtypes.Option) (egs []Egress, err error) {
+	err = e.networkQuery(ctx, options...).Find(&egs).Error
+	return
+}
+
+func (e *Egress) CountByNetwork(ctx context.Context, options ...dbtypes.Option) (int, error) {
+	var count int64
+	err := e.networkQuery(ctx, options...).Count(&count).Error
+	return int(count), err
+}
+
+func (e *Egress) networkQuery(ctx context.Context, options ...dbtypes.Option) *gorm.DB {
 	query := db.FromContext(ctx).Table(e.Table()).Where("network = ?", e.Network)
 	if tenantID := scope.ID(ctx); tenantID != "" {
 		query = dbtypes.WithFilter(fmt.Sprintf("%s.tenant_id", egressTable), tenantID)(query)
 	}
-	err = query.Find(&egs).Error
-	return
+	for _, opt := range options {
+		query = opt(query)
+	}
+	return query
 }
 
 func (e *Egress) Count(ctx context.Context) (int, error) {
