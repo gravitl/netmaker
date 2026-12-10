@@ -7,7 +7,7 @@ import (
 
 var (
 	errInvalidExtClientPubKey  = errors.New("incorrect client public key")
-	errInvalidExtClientID      = errors.New("node name must be alphanumderic and/or dashes and less that 15 chars")
+	errInvalidExtClientID      = errors.New("node name must contain only alphabets, numbers and dashes and must be between 5 and 15 chars in length")
 	errInvalidExtClientExtraIP = errors.New("client extra ip must be a valid cidr")
 	errInvalidExtClientDNS     = errors.New("client dns must be a valid ip address")
 	errDuplicateExtClientName  = errors.New("duplicate client name")
