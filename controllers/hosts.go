@@ -221,6 +221,7 @@ func getHosts(w http.ResponseWriter, r *http.Request) {
 // @Security    oauth
 // @Produce     json
 // @Param       os query []string false "Filter by OS" Enums(windows, linux, darwin)
+// @Param       version query []string false "Filter by device (netclient) version (repeatable)"
 // @Param       q query string false "Search across fields"
 // @Param       not_in_network query []string false "Exclude hosts that have a node in this network (repeatable)"
 // @Param       exclude_owned query bool false "Exclude user-owned devices (hosts registered via the desktop/device flow)"
@@ -232,6 +233,11 @@ func listHosts(w http.ResponseWriter, r *http.Request) {
 	var osFilters []interface{}
 	for _, filter := range r.URL.Query()["os"] {
 		osFilters = append(osFilters, filter)
+	}
+
+	var versionFilters []interface{}
+	for _, filter := range r.URL.Query()["version"] {
+		versionFilters = append(versionFilters, filter)
 	}
 
 	q := r.URL.Query().Get("q")
@@ -264,7 +270,8 @@ func listHosts(w http.ResponseWriter, r *http.Request) {
 	currentHosts, err := (&schema.Host{}).ListAll(
 		r.Context(),
 		dbtypes.WithFilter("os", osFilters...),
-		dbtypes.WithSearchQuery(q, "id", "name", "public_key", expr.ByteaField("endpoint_ip"), expr.ByteaField("endpoint_ipv6")),
+		dbtypes.WithFilter("version", versionFilters...),
+		dbtypes.WithSearchQuery(q, "id", "name", "public_key", "version", expr.ByteaField("endpoint_ip"), expr.ByteaField("endpoint_ipv6")),
 		schema.ExcludeHostsInNetworks(r.Context(), notInNetworkIDs...),
 		dbtypes.WithFilter("owner_username", ownerFilters...),
 		dbtypes.InAscOrder("name"),
@@ -285,7 +292,8 @@ func listHosts(w http.ResponseWriter, r *http.Request) {
 	total, err := (&schema.Host{}).Count(
 		r.Context(),
 		dbtypes.WithFilter("os", osFilters...),
-		dbtypes.WithSearchQuery(q, "id", "name", "public_key", expr.ByteaField("endpoint_ip"), expr.ByteaField("endpoint_ipv6")),
+		dbtypes.WithFilter("version", versionFilters...),
+		dbtypes.WithSearchQuery(q, "id", "name", "public_key", "version", expr.ByteaField("endpoint_ip"), expr.ByteaField("endpoint_ipv6")),
 		schema.ExcludeHostsInNetworks(r.Context(), notInNetworkIDs...),
 		dbtypes.WithFilter("owner_username", ownerFilters...),
 	)
@@ -299,12 +307,22 @@ func listHosts(w http.ResponseWriter, r *http.Request) {
 		totalPages = 1
 	}
 
+	filters := make(map[string][]string)
+	for _, field := range []string{"os", "version"} {
+		filters[field], err = (&schema.Host{}).ListDistinct(r.Context(), field)
+		if err != nil {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
+			return
+		}
+	}
+
 	response := models.PaginatedResponse{
 		Data:       apiHosts,
 		Page:       page,
 		PerPage:    pageSize,
 		Total:      total,
 		TotalPages: totalPages,
+		Metadata:   &models.Metadata{Filters: filters},
 	}
 
 	logic.ReturnSuccessResponseWithJson(w, r, response, "fetched hosts")
