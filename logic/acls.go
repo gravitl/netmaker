@@ -716,6 +716,36 @@ func egressSideCIDRs(ranges egressCIDRs, selected4, selected6 []net.IPNet) (v4, 
 	return v4, v6
 }
 
+// mapIntoVirtualRange maps selected CIDRs of an egress real range into its
+// virtual range by the same offset NETMAP uses: the real window (the real range
+// masked to the virtual prefix length) is translated onto the virtual range.
+// Selected CIDRs outside the window have no virtual address and are dropped.
+func mapIntoVirtualRange(selected, realRanges, virtual []net.IPNet) (mapped []net.IPNet) {
+	if len(virtual) == 0 {
+		return nil
+	}
+	v := virtual[0]
+	for _, s := range selected {
+		for _, r := range realRanges {
+			window := net.IPNet{IP: r.IP.Mask(v.Mask), Mask: v.Mask}
+			if len(s.IP) != len(v.IP) || !r.Contains(s.IP) {
+				continue
+			}
+			if cidrContainsCIDR(&window, &s) {
+				ip := make(net.IP, len(v.IP))
+				for i := range ip {
+					ip[i] = v.IP[i] | (s.IP[i] &^ v.Mask[i])
+				}
+				mapped = append(mapped, net.IPNet{IP: ip, Mask: s.Mask})
+			} else if cidrContainsCIDR(&s, &window) {
+				mapped = append(mapped, v)
+			}
+			break
+		}
+	}
+	return mapped
+}
+
 func appendUniqueIPNetPairs(dst []struct{ Src, Dst net.IPNet }, src []struct{ Src, Dst net.IPNet }, seen map[string]struct{}) []struct{ Src, Dst net.IPNet } {
 	for _, p := range src {
 		k := p.Src.String() + ">" + p.Dst.String()
@@ -764,6 +794,22 @@ func getEgressAclRulesForTargetNode(ctx context.Context, targetnode models.Node)
 		var v4, v6 []net.IPNet
 		AppendEgressPolicyRange(e, e.Range, &v4, &v6)
 		return egressCIDRs{v4: v4, v6: v6}
+	}
+	// addressedFrom returns the destination CIDRs of e as this node addresses
+	// them. A node that does not route e reaches it through its VirtualRange,
+	// which only the routing node NETMAPs back to Range; side holds e's
+	// destinations in the real range, selected is true when they are selected IPs.
+	addressedFrom := func(e schema.Egress, routesE bool, side4, side6 []net.IPNet, selected bool) ([]net.IPNet, []net.IPNet) {
+		if routesE || e.VirtualRange == "" || IsEgressInternetGateway(e) {
+			return side4, side6
+		}
+		var v4, v6 []net.IPNet
+		AppendEgressPolicyRange(e, e.VirtualRange, &v4, &v6)
+		if !selected {
+			return v4, v6
+		}
+		ranges := rangesOf(e)
+		return mapIntoVirtualRange(side4, ranges.v4, v4), mapIntoVirtualRange(side6, ranges.v6, v6)
 	}
 	meshOf := func(e schema.Egress, routers map[string]struct{}) egressCIDRs {
 		if e.ID != "" {
@@ -817,8 +863,9 @@ func getEgressAclRulesForTargetNode(ctx context.Context, targetnode models.Node)
 						fwdSrc4, fwdSrc6 = mesh.v4, mesh.v6
 					}
 				}
-				fwd4 = appendUniqueIPNetPairs(fwd4, crossSiteEgressIPNetPairs(fwdSrc4, dst4), seenFwd4)
-				fwd6 = appendUniqueIPNetPairs(fwd6, crossSiteEgressIPNetPairs(fwdSrc6, dst6), seenFwd6)
+				fwdDst4, fwdDst6 := addressedFrom(dstE, dstHere, dst4, dst6, len(selDst4) > 0 || len(selDst6) > 0)
+				fwd4 = appendUniqueIPNetPairs(fwd4, crossSiteEgressIPNetPairs(fwdSrc4, fwdDst4), seenFwd4)
+				fwd6 = appendUniqueIPNetPairs(fwd6, crossSiteEgressIPNetPairs(fwdSrc6, fwdDst6), seenFwd6)
 
 				if acl.AllowedDirection != schema.TrafficDirectionBi {
 					continue
@@ -829,10 +876,11 @@ func getEgressAclRulesForTargetNode(ctx context.Context, targetnode models.Node)
 						revSrc4, revSrc6 = mesh.v4, mesh.v6
 					}
 				}
-				// Reverse destinations stay the original LAN / selected IPs.
+				// Reverse destinations are the source side as this node addresses it.
 				// The forward NAT substitution must not leak into this leg.
-				rev4 = appendUniqueIPNetPairs(rev4, crossSiteEgressIPNetPairs(revSrc4, src4), seenRev4)
-				rev6 = appendUniqueIPNetPairs(rev6, crossSiteEgressIPNetPairs(revSrc6, src6), seenRev6)
+				revDst4, revDst6 := addressedFrom(srcE, srcHere, src4, src6, len(selSrc4) > 0 || len(selSrc6) > 0)
+				rev4 = appendUniqueIPNetPairs(rev4, crossSiteEgressIPNetPairs(revSrc4, revDst4), seenRev4)
+				rev6 = appendUniqueIPNetPairs(rev6, crossSiteEgressIPNetPairs(revSrc6, revDst6), seenRev6)
 			}
 		}
 
