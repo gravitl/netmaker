@@ -45,14 +45,17 @@ SELECT
 FROM
 (
     -- Each connection takes the start of the session it belongs to: the latest
-    -- session-opening start at or before it. Connections sharing a started_at get the
-    -- same value whatever their order, so ties can't split or shift a session.
+    -- session-opening start at or before it. The frame is RANGE, not ROWS, so it takes in
+    -- every connection with the same started_at: ties can come out of this sort in a
+    -- different order than in the subquery that set is_new_session, and with ROWS a tie
+    -- sorted ahead of the one that opens the session would see no opening start and get
+    -- the epoch (a session starting 1970-01-01).
     SELECT
         *,
         max(if(is_new_session, started_at, toDateTime64(0, 3))) OVER (
             PARTITION BY tenant_id, network_id, day, src_type, src_id, dst_type, dst_id
             ORDER BY started_at
-            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+            RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
         ) AS session_start
     FROM
     (
