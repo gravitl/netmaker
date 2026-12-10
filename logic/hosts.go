@@ -196,6 +196,10 @@ func UpdateHost(ctx context.Context, newHost, currentHost *schema.Host) {
 	// unchangeable fields via API here
 	newHost.DaemonInstalled = currentHost.DaemonInstalled
 	newHost.OS = currentHost.OS
+	newHost.OSFamily = currentHost.OSFamily
+	newHost.OSVersion = currentHost.OSVersion
+	newHost.KernelVersion = currentHost.KernelVersion
+	newHost.CreatedAt = currentHost.CreatedAt
 	newHost.IPForwarding = currentHost.IPForwarding
 	newHost.HostPass = currentHost.HostPass
 	newHost.MacAddress = currentHost.MacAddress

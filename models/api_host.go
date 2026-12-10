@@ -103,6 +103,7 @@ func NewApiHostFromSchemaHost(h *schema.Host, populateNetworkNodes bool) *ApiHos
 	a.Name = h.Name
 	a.OS = h.OS
 	a.OSFamily = h.OSFamily
+	a.OSVersion = h.OSVersion
 	a.KernelVersion = h.KernelVersion
 	a.Nodes = h.Nodes
 	a.WgPublicListenPort = h.WgPublicListenPort
@@ -207,7 +208,9 @@ func (a *ApiHost) ConvertAPIHostToNMHost(currentHost *schema.Host) *schema.Host 
 	h.TrafficKeyPublic = currentHost.TrafficKeyPublic
 	h.OS = currentHost.OS
 	h.OSFamily = currentHost.OSFamily
+	h.OSVersion = currentHost.OSVersion
 	h.KernelVersion = currentHost.KernelVersion
+	h.CreatedAt = currentHost.CreatedAt
 	h.IsDefault = a.IsDefault
 	h.NatType = currentHost.NatType
 	h.TurnEndpoint = currentHost.TurnEndpoint
