@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -844,8 +845,10 @@ func getTenant(w http.ResponseWriter, r *http.Request) {
 // @Tags        Users
 // @Security    oauth
 // @Param       tenant_id path string true "Tenant ID"
+// @Param       page query int false "Page number"
+// @Param       per_page query int false "Items per page"
 // @Produce     json
-// @Success     200 {array} models.ReturnUser
+// @Success     200 {object} models.PaginatedResponse
 // @Failure     404 {object} models.ErrorResponse
 // @Failure     500 {object} models.ErrorResponse
 func listTenantUsers(w http.ResponseWriter, r *http.Request) {
@@ -880,7 +883,13 @@ func listTenantUsers(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tenantCtx := scope.WithContext(r.Context(), scope.TenantScope, tenant.ID)
-	_users, err := (&schema.User{}).ListAllWithMembership(tenantCtx)
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	page = max(page, 1)
+	perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+	if perPage < 1 || perPage > 100 {
+		perPage = 10
+	}
+	_users, err := (&schema.User{}).ListAllWithMembership(tenantCtx, dbtypes.InAscOrder("username"), dbtypes.WithPagination(page, perPage))
 	if err != nil {
 		logger.Log(0, "failed to fetch users: ", err.Error())
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
@@ -987,5 +996,10 @@ func listTenantUsers(w http.ResponseWriter, r *http.Request) {
 	sort.Slice(users, func(i, j int) bool { return users[i].UserName < users[j].UserName })
 
 	logger.Log(2, r.Header.Get("user"), "fetched tenant users with org and tenant roles")
-	logic.ReturnSuccessResponseWithJson(w, r, users, "fetched tenant users with role info")
+	total, err := (&schema.User{}).CountWithMembership(tenantCtx)
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
+		return
+	}
+	logic.ReturnSuccessResponseWithJson(w, r, models.PaginatedResponse{Data: users, Page: page, PerPage: perPage, Total: total, TotalPages: max(1, (total+perPage-1)/perPage)}, "fetched tenant users with role info")
 }
