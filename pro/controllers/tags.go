@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +27,8 @@ import (
 func TagHandlers(r *mux.Router) {
 	r.HandleFunc("/api/v1/tags", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(getTags)))).
 		Methods(http.MethodGet).Queries("network", "{network}")
+	r.HandleFunc("/api/v2/tags", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(listTagsPaginated)))).
+		Methods(http.MethodGet)
 	r.HandleFunc("/api/v1/tags", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(createTag)))).
 		Methods(http.MethodPost).Queries("network", "{network}")
 	r.HandleFunc("/api/v1/tags", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(updateTag)))).
@@ -63,6 +66,62 @@ func getTags(w http.ResponseWriter, r *http.Request) {
 	}
 	proLogic.SortTagEntrys(tags[:])
 	logic.ReturnSuccessResponseWithJson(w, r, tags, "fetched all tags in the network "+netID)
+}
+
+// @Summary     List Tags in a network (paginated)
+// @Router      /api/v2/tags [get]
+// @Tags        TAG
+// @Security    oauth
+// @Produce     json
+// @Param       network query string true "Network ID"
+// @Param       q query string false "Search by tag name"
+// @Param       page query int false "Page number"
+// @Param       per_page query int false "Items per page"
+// @Success     200 {object} models.PaginatedResponse
+// @Failure     400 {object} models.ErrorResponse
+// @Failure     500 {object} models.ErrorResponse
+func listTagsPaginated(w http.ResponseWriter, r *http.Request) {
+	netID := r.URL.Query().Get("network")
+	if netID == "" {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network id param is missing"), logic.BadReq))
+		return
+	}
+	network := &schema.Network{Name: netID}
+	if err := network.Get(r.Context()); err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.BadReq))
+		return
+	}
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	page = max(page, 1)
+	perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+	if perPage < 1 || perPage > 100 {
+		perPage = 10
+	}
+	search := dbtypes.WithSearchQuery(r.URL.Query().Get("q"), "name")
+	_tags, err := (&schema.Tag{NetworkID: network.ID}).ListByNetwork(
+		r.Context(),
+		search,
+		dbtypes.InAscOrder("name"),
+		dbtypes.WithPagination(page, perPage),
+	)
+	if err != nil {
+		logger.Log(0, r.Header.Get("user"), "failed to list network tags: ", err.Error())
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
+		return
+	}
+	total, err := (&schema.Tag{}).Count(r.Context(), dbtypes.WithFilter("network_id", network.ID), search)
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
+		return
+	}
+	tagsNodeMap := proLogic.GetTagMapWithNodesByNetwork(r.Context(), schema.NetworkID(netID), true)
+	tags := make([]models.TagListResp, 0, len(_tags))
+	for i := range _tags {
+		_tags[i].Network = network
+		tag := proLogic.ConvertSchemaTagToModelsTag(&_tags[i])
+		tags = append(tags, models.TagListResp{Tag: tag, UsedByCnt: len(tagsNodeMap[tag.ID]), TaggedNodes: logic.GetAllNodesAPI(tagsNodeMap[tag.ID])})
+	}
+	logic.ReturnSuccessResponseWithJson(w, r, models.PaginatedResponse{Data: tags, Page: page, PerPage: perPage, Total: total, TotalPages: max(1, (total+perPage-1)/perPage)}, "fetched tags in the network "+netID)
 }
 
 // @Summary     Create Tag

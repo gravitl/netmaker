@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"github.com/gravitl/netmaker/db"
+	dbtypes "github.com/gravitl/netmaker/db/types"
 	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/logic"
 	"github.com/gravitl/netmaker/middleware"
@@ -45,6 +47,7 @@ func dnsHandlers(r *mux.Router) {
 	r.HandleFunc("/api/v1/nameserver", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(listNs)))).Methods(http.MethodGet).Queries("network", "{network}")
 	r.HandleFunc("/api/v1/nameserver", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(updateNs)))).Methods(http.MethodPut).Queries("network", "{network}")
 	r.HandleFunc("/api/v1/nameserver", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(deleteNs)))).Methods(http.MethodDelete).Queries("network", "{network}")
+	r.HandleFunc("/api/v2/nameserver", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(listNsPaginated)))).Methods(http.MethodGet)
 	r.HandleFunc("/api/v1/nameserver/global", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(getGlobalNs)))).Methods(http.MethodGet).Queries("network", "{network}")
 }
 
@@ -204,6 +207,46 @@ func listNs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logic.ReturnSuccessResponseWithJson(w, r, list, "fetched nameservers")
+}
+
+// @Summary     List nameservers in a network (paginated)
+// @Router      /api/v2/nameserver [get]
+// @Tags        DNS
+// @Security    oauth
+// @Produce     json
+// @Param       network query string true "Network ID"
+// @Param       q query string false "Search across name, description, servers and match domains"
+// @Param       page query int false "Page number"
+// @Param       per_page query int false "Items per page"
+// @Success     200 {object} models.PaginatedResponse
+// @Failure     400 {object} models.ErrorResponse
+// @Failure     500 {object} models.ErrorResponse
+func listNsPaginated(w http.ResponseWriter, r *http.Request) {
+	network := r.URL.Query().Get("network")
+	if network == "" {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network is required"), logic.BadReq))
+		return
+	}
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	page = max(page, 1)
+	perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+	if perPage < 1 || perPage > 100 {
+		perPage = 10
+	}
+	search := dbtypes.WithSearchQuery(r.URL.Query().Get("q"), "name", "description", "servers", "match_domains", "domains")
+
+	ns := schema.Nameserver{NetworkID: network}
+	list, err := ns.ListByNetwork(r.Context(), search, dbtypes.InAscOrder("name"), dbtypes.WithPagination(page, perPage))
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(fmt.Errorf("error listing nameservers: %w", err), logic.Internal))
+		return
+	}
+	total, err := ns.CountByNetwork(r.Context(), search)
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(fmt.Errorf("error counting nameservers: %w", err), logic.Internal))
+		return
+	}
+	logic.ReturnSuccessResponseWithJson(w, r, models.PaginatedResponse{Data: list, Page: page, PerPage: perPage, Total: total, TotalPages: max(1, (total+perPage-1)/perPage)}, "fetched nameservers")
 }
 
 // @Summary     Update Nameserver

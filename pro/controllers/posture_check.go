@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,6 +32,7 @@ func PostureCheckHandlers(r *mux.Router) {
 	r.HandleFunc("/api/v1/posture_check/run", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(triggerPostureChecks)))).Methods(http.MethodPost).Queries("network", "{network}")
 	r.HandleFunc("/api/v1/posture_check/attrs", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(listPostureChecksAttrs)))).Methods(http.MethodGet).Queries("network", "{network}")
 	r.HandleFunc("/api/v1/posture_check/violations", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(listPostureCheckViolatedNodes)))).Methods(http.MethodGet).Queries("network", "{network}")
+	r.HandleFunc("/api/v2/posture_check", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(listPostureChecksPaginated)))).Methods(http.MethodGet)
 }
 
 // @Summary     List Posture Checks Available Attributes
@@ -173,6 +175,66 @@ func listPostureChecks(w http.ResponseWriter, r *http.Request) {
 	}
 	proLogic.PopulatePostureCheckGroupNames(r.Context(), list)
 	logic.ReturnSuccessResponseWithJson(w, r, list, "fetched posture checks")
+}
+
+// @Summary     List Posture Checks (paginated)
+// @Router      /api/v2/posture_check [get]
+// @Tags        Posture Check
+// @Security    oauth
+// @Produce     json
+// @Param       network query string true "Network ID"
+// @Param       q query string false "Search by name"
+// @Param       page query int false "Page number"
+// @Param       per_page query int false "Items per page"
+// @Success     200 {object} models.PaginatedResponse
+// @Failure     400 {object} models.ErrorResponse
+// @Failure     500 {object} models.ErrorResponse
+func listPostureChecksPaginated(w http.ResponseWriter, r *http.Request) {
+	network := r.URL.Query().Get("network")
+	if network == "" {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network is required"), logic.BadReq))
+		return
+	}
+
+	err := (&schema.Network{Name: network}).Get(r.Context())
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network not found"), logic.BadReq))
+		return
+	}
+
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	page = max(page, 1)
+	perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+	if perPage < 1 || perPage > 100 {
+		perPage = 10
+	}
+
+	search := dbtypes.WithSearchQuery(r.URL.Query().Get("q"), "name")
+
+	pc := schema.PostureCheck{NetworkID: schema.NetworkID(network)}
+	list, err := pc.ListByNetwork(r.Context(), search, dbtypes.InAscOrder("name"), dbtypes.WithPagination(page, perPage))
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(fmt.Errorf("error listing posture checks: %w", err), logic.Internal))
+		return
+	}
+
+	total, err := pc.CountByNetwork(r.Context(), search)
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(fmt.Errorf("error counting posture checks: %w", err), logic.Internal))
+		return
+	}
+
+	proLogic.PopulatePostureCheckGroupNames(r.Context(), list)
+
+	resp := models.PaginatedResponse{
+		Data:       list,
+		Page:       page,
+		PerPage:    perPage,
+		Total:      total,
+		TotalPages: max(1, (total+perPage-1)/perPage),
+	}
+
+	logic.ReturnSuccessResponseWithJson(w, r, resp, "fetched posture checks")
 }
 
 // @Summary     Update Posture Check

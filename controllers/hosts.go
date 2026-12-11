@@ -77,6 +77,8 @@ func hostHandlers(r *mux.Router) {
 		Methods(http.MethodGet)
 	r.HandleFunc("/api/v1/pending_hosts", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(getPendingHosts)))).
 		Methods(http.MethodGet).Queries("network", "{network}")
+	r.HandleFunc("/api/v2/pending_hosts", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(listPendingHostsPaginated)))).
+		Methods(http.MethodGet)
 	r.HandleFunc("/api/v1/pending_hosts/approve/{id}", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(approvePendingHost)))).
 		Methods(http.MethodPost).Queries("network", "{network}")
 	r.HandleFunc("/api/v1/pending_hosts/reject/{id}", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(rejectPendingHost)))).
@@ -2046,6 +2048,61 @@ func getPendingHosts(w http.ResponseWriter, r *http.Request) {
 	}
 	logger.Log(2, r.Header.Get("user"), "fetched all hosts")
 	logic.ReturnSuccessResponseWithJson(w, r, visible, "returned pending hosts in "+netID)
+}
+
+// @Summary     List pending hosts in a network (paginated)
+// @Router      /api/v2/pending_hosts [get]
+// @Tags        Hosts
+// @Security    oauth
+// @Produce     json
+// @Param       network query string true "Network ID"
+// @Param       q query string false "Search across host name and owner"
+// @Param       page query int false "Page number"
+// @Param       per_page query int false "Items per page"
+// @Success     200 {object} models.PaginatedResponse
+// @Failure     400 {object} models.ErrorResponse
+func listPendingHostsPaginated(w http.ResponseWriter, r *http.Request) {
+	netID := r.URL.Query().Get("network")
+	if netID == "" {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network id param is missing"), logic.BadReq))
+		return
+	}
+
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	page = max(page, 1)
+	perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+	if perPage < 1 || perPage > 100 {
+		perPage = 10
+	}
+
+	search := dbtypes.WithSearchQuery(r.URL.Query().Get("q"), "pending_hosts.hostname", "h.name", "h.owner_username")
+
+	pendingHosts, err := (&schema.PendingHost{Network: netID}).ListByNetwork(
+		r.Context(),
+		search,
+		dbtypes.InDescOrder("pending_hosts.requested_at"),
+		dbtypes.WithPagination(page, perPage),
+	)
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
+		return
+	}
+
+	total, err := (&schema.PendingHost{Network: netID}).CountByNetwork(r.Context(), search)
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
+		return
+	}
+
+	resp := models.PaginatedResponse{
+		Data:       pendingHosts,
+		Page:       page,
+		PerPage:    perPage,
+		Total:      total,
+		TotalPages: max(1, (total+perPage-1)/perPage),
+	}
+
+	logic.ReturnSuccessResponseWithJson(w, r, resp, "returned pending hosts in "+netID)
 }
 
 // @Summary     Approve pending host in a network

@@ -9,6 +9,7 @@ import (
 	dbtypes "github.com/gravitl/netmaker/db/types"
 	"github.com/gravitl/netmaker/scope"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 const pendingHostsTable = "pending_hosts"
@@ -77,4 +78,37 @@ func (p *PendingHost) DeleteAll(ctx context.Context) error {
 		return db.FromContext(ctx).Where(fmt.Sprintf("%s.tenant_id = ?", pendingHostsTable), tenantID).Delete(&PendingHost{}).Error
 	}
 	return db.FromContext(ctx).Exec(fmt.Sprintf("DELETE FROM %s", pendingHostsTable)).Error
+}
+
+func (p *PendingHost) ListByNetwork(ctx context.Context, options ...dbtypes.Option) ([]PendingHost, error) {
+	var rows []struct {
+		PendingHost `gorm:"embedded"`
+		Owner       string
+	}
+	err := p.networkQuery(ctx, options...).Select(fmt.Sprintf("%s.*, COALESCE(h.owner_username, '') AS owner", pendingHostsTable)).Scan(&rows).Error
+	pendingHosts := make([]PendingHost, 0, len(rows))
+	for _, row := range rows {
+		row.PendingHost.OwnerUsername = row.Owner
+		pendingHosts = append(pendingHosts, row.PendingHost)
+	}
+	return pendingHosts, err
+}
+
+func (p *PendingHost) CountByNetwork(ctx context.Context, options ...dbtypes.Option) (int, error) {
+	var count int64
+	err := p.networkQuery(ctx, options...).Count(&count).Error
+	return int(count), err
+}
+
+func (p *PendingHost) networkQuery(ctx context.Context, options ...dbtypes.Option) *gorm.DB {
+	query := db.FromContext(ctx).Model(&PendingHost{}).
+		Joins(fmt.Sprintf("LEFT JOIN %s h ON CAST(h.id AS TEXT) = %s.host_id", hostsTable, pendingHostsTable)).
+		Where(fmt.Sprintf("%s.network = ?", pendingHostsTable), p.Network)
+	if tenantID := scope.ID(ctx); tenantID != "" {
+		query = dbtypes.WithFilter(fmt.Sprintf("%s.tenant_id", pendingHostsTable), tenantID)(query)
+	}
+	for _, opt := range options {
+		query = opt(query)
+	}
+	return query
 }
