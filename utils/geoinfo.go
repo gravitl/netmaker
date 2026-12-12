@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +27,11 @@ func GetGeoInfo(ip ...net.IP) (*GeoInfo, error) {
 	geoInfo, err := getGeoInfoFromIPAPI(ip...)
 	if err == nil && geoInfo.HasUsableGeo() {
 		geoInfo.fillCountryCodeFromLocation()
+		return geoInfo, nil
+	}
+
+	geoInfo, err = getGeoInfoFromIP2Location(ip...)
+	if err == nil && geoInfo.HasUsableGeo() {
 		return geoInfo, nil
 	}
 
@@ -328,4 +335,59 @@ func getGeoInfoFromIpInfo(ip ...net.IP) (*GeoInfo, error) {
 	geoInfo.Location = data.Loc
 
 	return &geoInfo, nil
+}
+
+// ip2locationURL is the IP2Location.io endpoint; a variable so tests can point it at a local server.
+var ip2locationURL = "https://api.ip2location.io/"
+
+// getGeoInfoFromIP2Location looks the IP up with IP2Location.io, which returns the country code
+// and coordinates without a key (1,000 lookups a day). Set IP2LOCATION_API_KEY to use a key
+// instead, which raises the limit. With no IP it answers for the caller's own address.
+func getGeoInfoFromIP2Location(ip ...net.IP) (*GeoInfo, error) {
+	query := url.Values{}
+	if len(ip) > 0 && ip[0] != nil {
+		query.Set("ip", ip[0].String())
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ip2locationURL+"?"+query.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if key := strings.TrimSpace(os.Getenv("IP2LOCATION_API_KEY")); key != "" {
+		// Sent as a header so the key stays out of URLs and error messages.
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("ip2location.io returned status code %d", resp.StatusCode)
+	}
+
+	var data struct {
+		IP          string   `json:"ip"`
+		CountryCode string   `json:"country_code"`
+		Latitude    *float64 `json:"latitude"`
+		Longitude   *float64 `json:"longitude"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+		return nil, fmt.Errorf("ip2location.io: decode response: %w", err)
+	}
+
+	geo := &GeoInfo{IP: data.IP}
+	// IP2Location.io uses "-" for fields it has no value for.
+	if code := strings.TrimSpace(data.CountryCode); code != "-" {
+		geo.CountryCode = code
+	}
+	if data.Latitude != nil && data.Longitude != nil {
+		geo.Location = fmt.Sprintf("%f,%f", *data.Latitude, *data.Longitude)
+	}
+	return geo, nil
 }
