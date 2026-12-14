@@ -452,24 +452,29 @@ func createDefaultTagsAndPolicies(ctx context.Context) {
 func addGatewaysTagMembers(ctx context.Context, network *schema.Network) {
 	gwTag := &schema.Tag{NetworkID: network.ID, Name: models.GwTagName}
 	if err := gwTag.Get(ctx); err != nil {
+		slog.Error("failed to get gateways tag", "network", network.Name, "error", err)
 		return
 	}
 
 	nodes, err := (&schema.Node{}).ListAll(ctx, dbtypes.WithFilter("network_id", network.ID))
 	if err != nil {
+		slog.Error("failed to list network nodes", "network", network.Name, "error", err)
 		return
 	}
 	for _, node := range nodes {
 		if !node.IsGateway {
 			continue
 		}
-		_ = (&schema.TagMember{
+		err := (&schema.TagMember{
 			TagID:       gwTag.ID,
 			SubjectType: schema.TagMemberSubjectTypeNode,
 			SubjectID:   node.ID,
 			TenantID:    gwTag.TenantID,
 			NetworkID:   gwTag.NetworkID,
 		}).Create(ctx)
+		if err != nil {
+			slog.Error("failed to add gateway to gateways tag", "network", network.Name, "node", node.ID, "error", err)
+		}
 	}
 }
 
