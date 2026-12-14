@@ -959,12 +959,24 @@ func updateNode(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// tags are written to tag_members, not to the node.
+	newTags := newNode.Tags
+	newNode.Tags = currentNode.Tags
 	err = logic.UpdateNode(&currentNode, newNode)
 	if err != nil {
 		logger.Log(0, r.Header.Get("user"),
 			fmt.Sprintf("failed to update node info [ %s ] info: %v", nodeid, err))
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
 		return
+	}
+	if newData.Tags != nil {
+		err = logic.SetTagMembers(r.Context(), network, newTags, schema.TagMemberSubjectTypeNode, newNode.ID.String())
+		if err != nil {
+			logger.Log(0, r.Header.Get("user"),
+				fmt.Sprintf("failed to update node tags [ %s ] info: %v", nodeid, err))
+			logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
+			return
+		}
 	}
 	updated = true
 	if resetAutoRelayedPeers && len(newNode.AutoRelayedPeers) > 0 {
