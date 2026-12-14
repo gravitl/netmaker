@@ -100,6 +100,15 @@ func (m *TagMember) Delete(ctx context.Context) error {
 		Delete(&TagMember{}).Error
 }
 
+func (m *TagMember) DeleteByTag(ctx context.Context) error {
+	if m.TagID == "" {
+		return ErrTagMemberIdentifiersNotProvided
+	}
+	return m.tenantQuery(ctx).
+		Where(fmt.Sprintf("%s.tag_id = ?", tagMembersTable), m.TagID).
+		Delete(&TagMember{}).Error
+}
+
 func (m *TagMember) DeleteBySubject(ctx context.Context) error {
 	query, err := m.subjectQuery(ctx)
 	if err != nil {
