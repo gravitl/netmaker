@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	dbtypes "github.com/gravitl/netmaker/db/types"
 	"github.com/gravitl/netmaker/models"
 	"github.com/gravitl/netmaker/schema"
 	"gorm.io/gorm"
@@ -74,4 +75,64 @@ func SetTagMembers(ctx context.Context, network *schema.Network, keys map[models
 		}
 	}
 	return nil
+}
+
+// ListTagMembers lists the tags, by id, of the subjects of the type in the
+// network, or in the tenant if networkID is empty, by subject. If subjectIDs
+// are given, only those subjects are listed.
+func ListTagMembers(ctx context.Context, subjectType schema.TagMemberSubjectType, networkID string, subjectIDs ...string) (map[string][]string, error) {
+	options := []dbtypes.Option{dbtypes.WithFilter("subject_type", subjectType)}
+	if networkID != "" {
+		options = append(options, dbtypes.WithFilter("network_id", networkID))
+	}
+	if len(subjectIDs) > 0 {
+		ids := make([]interface{}, 0, len(subjectIDs))
+		for _, id := range subjectIDs {
+			ids = append(ids, id)
+		}
+		options = append(options, dbtypes.WithFilter("subject_id", ids...))
+	}
+	members, err := (&schema.TagMember{}).ListAll(ctx, options...)
+	if err != nil {
+		return nil, err
+	}
+	tagMembers := make(map[string][]string)
+	for _, member := range members {
+		tagMembers[member.SubjectID] = append(tagMembers[member.SubjectID], member.TagID)
+	}
+	return tagMembers, nil
+}
+
+// ListTagNames lists the names, by id, of the tags of the network, or of the
+// tenant if networkID is empty.
+//
+// TODO: remove once tags are referred to by id instead of by
+// <network name>.<tag name>.
+func ListTagNames(ctx context.Context, networkID string) (map[string]string, error) {
+	var options []dbtypes.Option
+	if networkID != "" {
+		options = append(options, dbtypes.WithFilter("network_id", networkID))
+	}
+	tags, err := (&schema.Tag{}).ListAll(ctx, options...)
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[string]string, len(tags))
+	for _, tag := range tags {
+		names[tag.ID] = tag.Name
+	}
+	return names, nil
+}
+
+// TagKeys returns the tags as <network name>.<tag name>.
+//
+// TODO: remove once tags are referred to by id.
+func TagKeys(networkName string, tagIDs []string, names map[string]string) map[models.TagID]struct{} {
+	tags := make(map[models.TagID]struct{}, len(tagIDs))
+	for _, tagID := range tagIDs {
+		if name, ok := names[tagID]; ok {
+			tags[models.TagID(networkName+"."+name)] = struct{}{}
+		}
+	}
+	return tags
 }
