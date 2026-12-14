@@ -65,7 +65,7 @@ type Node struct {
 	// SelectedInternetEgressID is the internet-type egress this node uses as its exit node (empty = none).
 	SelectedInternetEgressID          string                                `json:"selected_internet_egress_id"`
 	AutoRelayedPeers                  datatypes.JSONType[map[string]string] `json:"auto_relayed_peers"`
-	Tags                              datatypes.JSONMap                     `json:"tags"`
+	Tags                              datatypes.JSONMap                     `gorm:"-" json:"tags"`
 	PostureCheckSeverity              Severity                              `json:"posture_check_severity"`
 	PostureCheckLastEvaluationCycleID string                                `json:"posture_check_last_evaluation_cycle_id"`
 	PostureCheckLastEvaluatedAt       time.Time                             `json:"posture_check_last_evaluated_at"`
