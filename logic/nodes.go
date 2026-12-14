@@ -59,9 +59,18 @@ func GetHostNodes(host *schema.Host) []models.Node {
 		}
 		return nodes
 	}
+	nodeIDs := make([]string, 0, len(schemaNodes))
+	for _, node := range schemaNodes {
+		nodeIDs = append(nodeIDs, node.ID)
+	}
+	var opts []NodeConvertOption
+	if len(nodeIDs) > 0 {
+		// the host's nodes can be in different networks.
+		opts = append(opts, WithTagMembers(ctx, schema.TagMemberSubjectTypeNode, "", nodeIDs...))
+	}
 	nodes := make([]models.Node, 0, len(schemaNodes))
 	for i := range schemaNodes {
-		n := ConvertSchemaNodeToModelsNode(&schemaNodes[i])
+		n := ConvertSchemaNodeToModelsNode(&schemaNodes[i], opts...)
 		ensureNodeMutex(n)
 		nodes = append(nodes, *n)
 	}
@@ -134,13 +143,20 @@ func SyncHostNodesFromDB(ctx context.Context, host *schema.Host) ([]models.Node,
 	if err != nil {
 		return nil, err
 	}
-	nodes := make([]models.Node, 0, len(schemaNodes))
 	ids := make([]string, 0, len(schemaNodes))
+	for _, node := range schemaNodes {
+		ids = append(ids, node.ID)
+	}
+	var opts []NodeConvertOption
+	if len(ids) > 0 {
+		// the host's nodes can be in different networks.
+		opts = append(opts, WithTagMembers(ctx, schema.TagMemberSubjectTypeNode, "", ids...))
+	}
+	nodes := make([]models.Node, 0, len(schemaNodes))
 	for i := range schemaNodes {
-		n := ConvertSchemaNodeToModelsNode(&schemaNodes[i])
+		n := ConvertSchemaNodeToModelsNode(&schemaNodes[i], opts...)
 		ensureNodeMutex(n)
 		nodes = append(nodes, *n)
-		ids = append(ids, schemaNodes[i].ID)
 	}
 	if err := ReconcileHostNodeIDs(ctx, host, ids); err != nil {
 		return nodes, err
@@ -841,8 +857,8 @@ func SkipViolations() NodeConvertOption {
 // WithTagMembers loads the tags of the subjects of the type in the network,
 // or in the tenant if networkID is empty, for converting them. If loading
 // fails, the tags are queried per subject.
-func WithTagMembers(ctx context.Context, subjectType schema.TagMemberSubjectType, networkID string) NodeConvertOption {
-	tagMembers, err := ListTagMembers(ctx, subjectType, networkID)
+func WithTagMembers(ctx context.Context, subjectType schema.TagMemberSubjectType, networkID string, subjectIDs ...string) NodeConvertOption {
+	tagMembers, err := ListTagMembers(ctx, subjectType, networkID, subjectIDs...)
 	if err != nil {
 		slog.Error("failed to list tag members", "subject_type", subjectType, "network", networkID, "error", err)
 		return func(o *nodeConvertOpts) {}
