@@ -102,7 +102,7 @@ func (p *PendingHost) CountByNetwork(ctx context.Context, options ...dbtypes.Opt
 
 func (p *PendingHost) networkQuery(ctx context.Context, options ...dbtypes.Option) *gorm.DB {
 	query := db.FromContext(ctx).Model(&PendingHost{}).
-		Joins(fmt.Sprintf("LEFT JOIN %s h ON CAST(h.id AS TEXT) = %s.host_id", hostsTable, pendingHostsTable)).
+		Joins(fmt.Sprintf("LEFT JOIN %s h ON CAST(h.id AS TEXT) = %s.host_id AND h.tenant_id = %s.tenant_id", hostsTable, pendingHostsTable, pendingHostsTable)).
 		Where(fmt.Sprintf("%s.network = ?", pendingHostsTable), p.Network)
 	if tenantID := scope.ID(ctx); tenantID != "" {
 		query = dbtypes.WithFilter(fmt.Sprintf("%s.tenant_id", pendingHostsTable), tenantID)(query)
