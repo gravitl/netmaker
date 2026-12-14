@@ -1191,12 +1191,6 @@ func addHostToNetwork(w http.ResponseWriter, r *http.Request) {
 // @Success     200 {string} string "OK"
 // @Failure     500 {object} models.ErrorResponse
 func deleteHostFromNetwork(w http.ResponseWriter, r *http.Request) {
-	// api keys cannot remove hosts from networks.
-	if logic.IsAPIKeyAuth(r.Context()) {
-		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New(logic.Forbidden_Msg), logic.Forbidden))
-		return
-	}
-
 	var params = mux.Vars(r)
 	hostIDStr := params["hostid"]
 	network := params["network"]
