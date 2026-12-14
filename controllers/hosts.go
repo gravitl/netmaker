@@ -2124,7 +2124,12 @@ func rejectPendingHost(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if p.Network != r.URL.Query().Get("network") {
+	netID := r.URL.Query().Get("network")
+	if netID == "" {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network id param is missing"), logic.BadReq))
+		return
+	}
+	if p.Network != netID {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network mismatch"), logic.BadReq))
 		return
 	}
