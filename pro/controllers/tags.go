@@ -20,6 +20,7 @@ import (
 	proLogic "github.com/gravitl/netmaker/pro/logic"
 	"github.com/gravitl/netmaker/schema"
 	"github.com/gravitl/netmaker/scope"
+	"golang.org/x/exp/slog"
 )
 
 func TagHandlers(r *mux.Router) {
@@ -262,15 +263,21 @@ func updateTag(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
 	go func(ctx context.Context) {
-		proLogic.UpdateTag(ctx, updateTag, newID)
+		changed, err := proLogic.UpdateTag(ctx, tag.ID, updateTag.TaggedNodes)
+		if err != nil {
+			slog.Error("failed to update tag members", "tag", tag.ID, "error", err)
+		}
 		if updateTag.NewName != "" {
 			proLogic.UpdateDeviceTag(ctx, updateTag.ID, newID, tag.Network)
+			changed = true
 		}
-		mq.PublishPeerUpdate(ctx, false)
+		if changed {
+			mq.PublishPeerUpdate(ctx, false)
+		}
 	}(ctx)
 	e.Diff.New = updateTag
 	logic.LogEvent(r.Context(), e)
-	var res models.TagListRespNodes = models.TagListRespNodes{
+	var res = models.TagListRespNodes{
 		Tag:         tag,
 		UsedByCnt:   len(updateTag.TaggedNodes),
 		TaggedNodes: updateTag.TaggedNodes,

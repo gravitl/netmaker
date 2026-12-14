@@ -157,68 +157,100 @@ func ListNetworkTags(ctx context.Context, netID schema.NetworkID) ([]models.Tag,
 	return tags, nil
 }
 
-// UpdateTag - updates and syncs hosts with tag update
-func UpdateTag(ctx context.Context, req models.UpdateTagReq, newID models.TagID) {
-	network := &schema.Network{
-		Name: req.Network.String(),
+// UpdateTag - syncs the tag's members with taggedNodes. Only the members
+// that were added or removed are written. Returns whether anything changed.
+func UpdateTag(ctx context.Context, tagID models.TagID, taggedNodes []models.ApiNode) (bool, error) {
+	networkName, tagName, ok := strings.Cut(tagID.String(), ".")
+	if !ok {
+		return false, gorm.ErrRecordNotFound
 	}
-	err := network.Get(ctx)
+	_tag := &schema.Tag{
+		Name:    tagName,
+		Network: &schema.Network{Name: networkName},
+	}
+	err := _tag.Get(ctx)
 	if err != nil {
-		return
+		return false, err
 	}
 
-	var taggedNodeIDs []interface{}
-	taggedExtclientIDs := map[string]struct{}{}
-	for _, node := range req.TaggedNodes {
-		if !node.IsStatic {
-			taggedNodeIDs = append(taggedNodeIDs, node.ID)
-		} else {
-			if node.StaticNode.RemoteAccessClientID != "" {
+	// extclient name -> id, for the extclients of the network that can be
+	// tagged (RAC/user extclients can't).
+	extclients, err := (&schema.Extclient{NetworkID: _tag.NetworkID}).ListByNetwork(ctx)
+	if err != nil {
+		return false, err
+	}
+	extclientIDs := make(map[string]string, len(extclients))
+	for _, extclient := range extclients {
+		if extclient.RemoteAccessClientID != "" {
+			continue
+		}
+		extclientIDs[extclient.Name] = extclient.ID
+	}
+
+	nodes, err := (&schema.Node{}).ListAll(ctx, dbtypes.WithFilter("network_id", _tag.NetworkID))
+	if err != nil {
+		return false, err
+	}
+	nodeIDs := make(map[string]struct{}, len(nodes))
+	for _, node := range nodes {
+		nodeIDs[node.ID] = struct{}{}
+	}
+
+	type subject struct {
+		subjectType schema.TagMemberSubjectType
+		id          string
+	}
+
+	want := make(map[subject]struct{}, len(taggedNodes))
+	for _, node := range taggedNodes {
+		if node.IsStatic {
+			extclientID, ok := extclientIDs[node.StaticNode.ClientID]
+			if !ok {
 				continue
 			}
-			taggedExtclientIDs[node.StaticNode.ClientID] = struct{}{}
+			want[subject{schema.TagMemberSubjectTypeExtclient, extclientID}] = struct{}{}
+		} else {
+			if _, ok := nodeIDs[node.ID]; !ok {
+				continue
+			}
+			want[subject{schema.TagMemberSubjectTypeNode, node.ID}] = struct{}{}
 		}
 	}
 
-	_ = (&schema.Node{}).UnassignTag(
-		ctx,
-		req.ID.String(),
-		dbtypes.WithFilter("network_id", network.ID),
-	)
-
-	tagID := req.ID
-	if newID != "" {
-		tagID = newID
+	current, err := (&schema.TagMember{TagID: _tag.ID}).ListByTag(ctx)
+	if err != nil {
+		return false, err
 	}
 
-	// WithFilter skips adding the filter when no values are passed.
-	// So, even though it is expected to work, the effective query
-	// that's executed assigns the tag to all the nodes in the network.
-	// To avoid that ensure the taggedNodeIDs is non-empty.
-	if len(taggedNodeIDs) > 0 {
-		_ = (&schema.Node{}).AssignTag(
-			ctx,
-			tagID.String(),
-			dbtypes.WithFilter("network_id", network.ID),
-			dbtypes.WithFilter("id", taggedNodeIDs...),
-		)
-	}
-
-	extclients, _ := logic.GetNetworkExtClients(ctx, req.Network.String())
-	for _, extclient := range extclients {
-		if extclient.Tags == nil {
-			extclient.Tags = make(map[models.TagID]struct{})
+	var changed bool
+	for _, member := range current {
+		key := subject{member.SubjectType, member.SubjectID}
+		if _, ok := want[key]; ok {
+			// already a member.
+			delete(want, key)
+			continue
 		}
-
-		// unassign old tag
-		delete(extclient.Tags, req.ID)
-
-		// assign tag if in taggedExtclientIDs.
-		if _, ok := taggedExtclientIDs[extclient.ClientID]; ok {
-			extclient.Tags[tagID] = struct{}{}
+		if err := member.Delete(ctx); err != nil {
+			return changed, err
 		}
-		_ = logic.SaveExtClient(ctx, &extclient)
+		changed = true
 	}
+
+	for key := range want {
+		err := (&schema.TagMember{
+			TagID:       _tag.ID,
+			SubjectType: key.subjectType,
+			SubjectID:   key.id,
+			TenantID:    _tag.TenantID,
+			NetworkID:   _tag.NetworkID,
+		}).Create(ctx)
+		if err != nil {
+			return changed, err
+		}
+		changed = true
+	}
+
+	return changed, nil
 }
 
 // SortTagEntrys - Sorts slice of Tag entries by their id
