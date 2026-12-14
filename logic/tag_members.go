@@ -57,23 +57,57 @@ func RemoveTagMember(ctx context.Context, network *schema.Network, key models.Ta
 }
 
 // SetTagMembers replaces the tags of the subject with the tags identified by
-// keys. Keys that name no tag of the network are skipped.
+// keys. Keys that name no tag of the network are skipped. Only the tags that
+// changed are added or removed.
 func SetTagMembers(ctx context.Context, network *schema.Network, keys map[models.TagID]struct{}, subjectType schema.TagMemberSubjectType, subjectID string) error {
-	err := (&schema.TagMember{
+	// tag id -> wanted.
+	want := make(map[string]struct{}, len(keys))
+	for key := range keys {
+		tag, err := tagOfKey(ctx, network, key)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				continue
+			}
+			return err
+		}
+		want[tag.ID] = struct{}{}
+	}
+
+	current, err := (&schema.TagMember{
 		SubjectType: subjectType,
 		SubjectID:   subjectID,
 		TenantID:    network.TenantID,
 		NetworkID:   network.ID,
-	}).DeleteBySubject(ctx)
+	}).ListBySubject(ctx)
 	if err != nil {
 		return err
 	}
-	for key := range keys {
-		err := AddTagMember(ctx, network, key, subjectType, subjectID)
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+
+	for _, member := range current {
+		if _, ok := want[member.TagID]; ok {
+			// already a member.
+			delete(want, member.TagID)
+			continue
+		}
+		err = member.Delete(ctx)
+		if err != nil {
 			return err
 		}
 	}
+
+	for tagID := range want {
+		err = (&schema.TagMember{
+			TagID:       tagID,
+			SubjectType: subjectType,
+			SubjectID:   subjectID,
+			TenantID:    network.TenantID,
+			NetworkID:   network.ID,
+		}).Create(ctx)
+		if err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 
