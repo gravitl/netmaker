@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gravitl/netmaker/db"
+	dbtypes "github.com/gravitl/netmaker/db/types"
 	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/logic"
 	"github.com/gravitl/netmaker/models"
@@ -438,22 +439,44 @@ func createDefaultTagsAndPolicies(ctx context.Context) {
 	}
 
 	for _, network := range networks {
+		// the gateways tag only exists on Pro. If it is created now, the
+		// network's existing gateways are added to it, once. After that its
+		// members are left to the user.
+		gwTagExisted := (&schema.Tag{NetworkID: network.ID, Name: models.GwTagName}).Get(ctx) == nil
 		logic.CreateDefaultTags(ctx, schema.NetworkID(network.Name))
 		logic.CreateDefaultAclNetworkPolicies(ctx, schema.NetworkID(network.Name))
 		// delete old remote access gws policy
 		_ = logic.DeleteAcl(ctx, models.Acl{ID: fmt.Sprintf("%s.%s", network.Name, "all-remote-access-gws")})
+
+		if !gwTagExisted {
+			addGatewaysTagMembers(ctx, &network)
+		}
 	}
 
 	logic.MigrateAclPolicies(ctx)
-	if !servercfg.IsPro {
-		nodes, _ := logic.GetAllNodes(ctx)
-		for _, node := range nodes {
-			if node.IsGw {
-				node.Tags = make(map[models.TagID]struct{})
-				node.Tags[models.TagID(fmt.Sprintf("%s.%s", node.Network, models.GwTagName))] = struct{}{}
-				logic.UpsertNode(&node)
-			}
+}
+
+func addGatewaysTagMembers(ctx context.Context, network *schema.Network) {
+	gwTag := &schema.Tag{NetworkID: network.ID, Name: models.GwTagName}
+	if err := gwTag.Get(ctx); err != nil {
+		return
+	}
+
+	nodes, err := (&schema.Node{}).ListAll(ctx, dbtypes.WithFilter("network_id", network.ID))
+	if err != nil {
+		return
+	}
+	for _, node := range nodes {
+		if !node.IsGateway {
+			continue
 		}
+		_ = (&schema.TagMember{
+			TagID:       gwTag.ID,
+			SubjectType: schema.TagMemberSubjectTypeNode,
+			SubjectID:   node.ID,
+			TenantID:    gwTag.TenantID,
+			NetworkID:   gwTag.NetworkID,
+		}).Create(ctx)
 	}
 }
 
