@@ -87,8 +87,13 @@ func listTagsPaginated(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	network := &schema.Network{Name: netID}
-	if err := network.Get(r.Context()); err != nil {
-		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.BadReq))
+	err := network.Get(r.Context())
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network not found"), logic.BadReq))
+			return
+		}
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
 		return
 	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))

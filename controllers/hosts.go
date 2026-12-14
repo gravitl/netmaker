@@ -2050,6 +2050,16 @@ func listPendingHostsPaginated(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	err := (&schema.Network{Name: netID}).Get(r.Context())
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network not found"), logic.BadReq))
+			return
+		}
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
+		return
+	}
+
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	page = max(page, 1)
 	perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
