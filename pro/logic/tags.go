@@ -91,38 +91,32 @@ func ConvertModelsTagToSchemaTag(ctx context.Context, tag models.Tag) (*schema.T
 
 // DeleteTag - delete tag, will also untag hosts
 func DeleteTag(ctx context.Context, tagID models.TagID, removeFromPolicy bool) error {
-	// cleanUp tags on hosts
-	tag, err := GetTag(ctx, tagID)
-	if err != nil {
-		return err
+	networkName, tagName, ok := strings.Cut(tagID.String(), ".")
+	if !ok {
+		return gorm.ErrRecordNotFound
 	}
-	network := &schema.Network{
-		Name: tag.Network.String(),
+
+	_tag := &schema.Tag{
+		Name:    tagName,
+		Network: &schema.Network{Name: networkName},
 	}
-	err = network.Get(ctx)
+	err := _tag.Get(ctx)
 	if err != nil {
 		return err
 	}
 
-	_ = (&schema.Node{}).UnassignTag(
-		ctx,
-		tag.ID.String(),
-		dbtypes.WithFilter("network_id", network.ID),
-	)
+	err = (&schema.TagMember{TagID: _tag.ID}).DeleteByTag(ctx)
+	if err != nil {
+		return err
+	}
 
 	if removeFromPolicy {
 		// remove tag used on acl policy
-		go RemoveDeviceTagFromAclPolicies(ctx, tagID, tag.Network)
+		go RemoveDeviceTagFromAclPolicies(ctx, tagID, schema.NetworkID(networkName))
 	}
-	go RemoveTagFromEgress(tag.Network, tagID)
-	extclients, _ := logic.GetNetworkExtClients(ctx, tag.Network.String())
-	for _, extclient := range extclients {
-		if _, ok := extclient.Tags[tagID]; ok {
-			delete(extclient.Tags, tagID)
-			logic.SaveExtClient(ctx, &extclient)
-		}
-	}
-	return (&schema.Tag{NetworkID: network.ID, Name: tag.TagName}).Delete(ctx)
+	go RemoveTagFromEgress(schema.NetworkID(networkName), tagID)
+
+	return _tag.Delete(ctx)
 }
 
 // ListTagsWithHosts - lists all tags with tagged hosts
