@@ -270,13 +270,6 @@ func updateNodes(ctx context.Context) {
 			}
 		}
 	}
-	extclients, _ := logic.GetAllExtClients(ctx)
-	for _, extclient := range extclients {
-		if extclient.Tags == nil {
-			extclient.Tags = make(map[models.TagID]struct{})
-			logic.SaveExtClient(ctx, &extclient)
-		}
-	}
 }
 
 func updateNewAcls(ctx context.Context) {
