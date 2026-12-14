@@ -1246,7 +1246,9 @@ func bulkDeleteNodes(w http.ResponseWriter, r *http.Request) {
 // @Failure     400 {object} models.ErrorResponse
 func bulkUpdateNodeStatus(w http.ResponseWriter, r *http.Request) {
 	network := mux.Vars(r)["network"]
-	if err := (&schema.Network{Name: network}).Get(r.Context()); err != nil {
+	net := &schema.Network{Name: network}
+	err := net.Get(r.Context())
+	if err != nil {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(fmt.Errorf("network %s not found", network), logic.BadReq))
 		return
 	}
@@ -1270,13 +1272,13 @@ func bulkUpdateNodeStatus(w http.ResponseWriter, r *http.Request) {
 	ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
 	go func(ctx context.Context) {
 		var nodeIDs []interface{}
-		// filter out invalid node IDs.
+		// filter out invalid node IDs and nodes outside the url network.
 		for _, nodeID := range req.IDs {
 			node := &schema.Node{
 				ID: nodeID,
 			}
-			exists, err := node.Exists(ctx)
-			if err == nil && exists {
+			err = node.Get(ctx)
+			if err == nil && node.NetworkID == net.ID {
 				nodeIDs = append(nodeIDs, nodeID)
 			}
 		}
