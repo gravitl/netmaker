@@ -810,6 +810,8 @@ func ConvertSchemaNodeToApiNode(_node *schema.Node) *models.ApiNode {
 
 type nodeConvertOpts struct {
 	skipViolations bool
+	tagMembers     map[string][]string
+	tagNames       map[string]string
 }
 
 // NodeConvertOption customizes schema→models conversion.
@@ -820,6 +822,44 @@ type NodeConvertOption func(*nodeConvertOpts)
 // violation details come from the dedicated violations API or single-node get.
 func SkipViolations() NodeConvertOption {
 	return func(o *nodeConvertOpts) { o.skipViolations = true }
+}
+
+// WithTagMembers loads the tags of the subjects of the type in the network,
+// or in the tenant if networkID is empty, for converting them. If loading
+// fails, the tags are queried per subject.
+func WithTagMembers(ctx context.Context, subjectType schema.TagMemberSubjectType, networkID string) NodeConvertOption {
+	tagMembers, err := ListTagMembers(ctx, subjectType, networkID)
+	if err != nil {
+		slog.Error("failed to list tag members", "subject_type", subjectType, "network", networkID, "error", err)
+		return func(o *nodeConvertOpts) {}
+	}
+	names, err := ListTagNames(ctx, networkID)
+	if err != nil {
+		slog.Error("failed to list tags", "network", networkID, "error", err)
+		return func(o *nodeConvertOpts) {}
+	}
+	return func(o *nodeConvertOpts) {
+		o.tagMembers = tagMembers
+		o.tagNames = names
+	}
+}
+
+// tagsOf returns the tags of the subject, from the tags loaded with
+// WithTagMembers, if any, else queried.
+func (o *nodeConvertOpts) tagsOf(ctx context.Context, network *schema.Network, subjectType schema.TagMemberSubjectType, subjectID string) map[models.TagID]struct{} {
+	tagMembers, tagNames := o.tagMembers, o.tagNames
+	if tagMembers == nil {
+		var err error
+		tagMembers, err = ListTagMembers(ctx, subjectType, network.ID, subjectID)
+		if err != nil || len(tagMembers[subjectID]) == 0 {
+			return map[models.TagID]struct{}{}
+		}
+		tagNames, err = ListTagNames(ctx, network.ID)
+		if err != nil {
+			return map[models.TagID]struct{}{}
+		}
+	}
+	return TagKeys(network.Name, tagMembers[subjectID], tagNames)
 }
 
 func ConvertSchemaNodeToModelsNode(_node *schema.Node, opts ...NodeConvertOption) *models.Node {
