@@ -39,7 +39,7 @@ func newTestExtClient(name, network string) *models.ExtClient {
 		DeniedACLs:               map[string]struct{}{"denied": {}},
 		PostUp:                   "up",
 		PostDown:                 "down",
-		Tags:                     map[models.TagID]struct{}{"tag-1": {}},
+		Tags:                     map[models.TagID]struct{}{}, // tags are in tag_members, not on the extclient.
 		OS:                       "linux",
 		OSFamily:                 "debian",
 		OSVersion:                "12",
