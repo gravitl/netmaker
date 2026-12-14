@@ -13,6 +13,7 @@ import (
 	"github.com/gravitl/netmaker/db"
 	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/logic"
+	"github.com/gravitl/netmaker/migrate/types"
 	"github.com/gravitl/netmaker/models"
 	"github.com/gravitl/netmaker/schema"
 	"github.com/gravitl/netmaker/servercfg"
@@ -119,6 +120,10 @@ func migrateNodes(ctx context.Context) error {
 		var node models.Node
 		err = json.Unmarshal([]byte(record), &node)
 		if err != nil {
+			if types.IsLegacyNode(record) {
+				logger.Log(0, "skipping legacy node record:", err.Error())
+				continue
+			}
 			return err
 		}
 
