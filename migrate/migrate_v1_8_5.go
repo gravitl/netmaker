@@ -3,9 +3,11 @@ package migrate
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/gravitl/netmaker/db"
+	"github.com/gravitl/netmaker/models"
 	"github.com/gravitl/netmaker/schema"
 	"gorm.io/datatypes"
 )
@@ -61,6 +63,10 @@ func backfillTagMembers(ctx context.Context) error {
 			}
 			tagID, ok := tagIDs[node.NetworkID+"."+name]
 			if !ok {
+				// CE has no gateways tag.
+				if name != models.GwTagName {
+					slog.Warn("skipping tag that does not exist", "node", node.ID, "network", node.NetworkID, "tag", key)
+				}
 				continue
 			}
 
@@ -106,6 +112,10 @@ func backfillTagMembers(ctx context.Context) error {
 			}
 			tagID, ok := tagIDs[extclient.NetworkID+"."+name]
 			if !ok {
+				// CE has no gateways tag.
+				if name != models.GwTagName {
+					slog.Warn("skipping tag that does not exist", "extclient", extclient.ID, "network", extclient.NetworkID, "tag", key)
+				}
 				continue
 			}
 
