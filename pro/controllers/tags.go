@@ -234,6 +234,9 @@ func updateTag(w http.ResponseWriter, r *http.Request) {
 		Origin:    schema.Dashboard,
 	}
 	updateTag.NewName = strings.TrimSpace(updateTag.NewName)
+	if updateTag.NewName == tag.TagName {
+		updateTag.NewName = ""
+	}
 	var newID models.TagID
 	if updateTag.NewName != "" {
 		// validate name
@@ -243,22 +246,38 @@ func updateTag(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		newID = models.TagID(fmt.Sprintf("%s.%s", tag.Network, updateTag.NewName))
-		tag.ID = newID
-		tag.TagName = updateTag.NewName
-		err = proLogic.InsertTag(r.Context(), tag)
+		_, err = proLogic.GetTag(r.Context(), newID)
+		if err == nil {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(fmt.Errorf("tag `%s` exists already", newID), "badrequest"))
+			return
+		}
+	}
+	colorChanged := updateTag.ColorCode != "" && updateTag.ColorCode != tag.ColorCode
+	if updateTag.NewName != "" || colorChanged {
+		_tag := &schema.Tag{
+			Name:    tag.TagName,
+			Network: &schema.Network{Name: tag.Network.String()},
+		}
+		err = _tag.Get(r.Context())
+		if err == nil {
+			if updateTag.NewName != "" {
+				_tag.Name = updateTag.NewName
+			}
+			if colorChanged {
+				_tag.ColorCode = updateTag.ColorCode
+			}
+			err = _tag.Update(r.Context())
+		}
 		if err != nil {
 			logic.ReturnErrorResponse(w, r, logic.FormatError(err, "badrequest"))
 			return
 		}
-		// delete old Tag entry
-		proLogic.DeleteTag(r.Context(), updateTag.ID, false)
-	}
-	if updateTag.ColorCode != "" && updateTag.ColorCode != tag.ColorCode {
-		tag.ColorCode = updateTag.ColorCode
-		err = proLogic.UpsertTag(r.Context(), tag)
-		if err != nil {
-			logic.ReturnErrorResponse(w, r, logic.FormatError(err, "badrequest"))
-			return
+		if updateTag.NewName != "" {
+			tag.ID = newID
+			tag.TagName = updateTag.NewName
+		}
+		if colorChanged {
+			tag.ColorCode = updateTag.ColorCode
 		}
 	}
 	ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
