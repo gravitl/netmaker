@@ -745,6 +745,7 @@ func persistNewExtClient(ctx context.Context, node models.Node, host *schema.Hos
 		if err := logic.SetTagMembers(ctx, parentNetwork, tags, schema.TagMemberSubjectTypeExtclient, extclient.ID); err != nil {
 			return extclient, err
 		}
+		extclient.Tags = tags
 	}
 	return extclient, nil
 }
