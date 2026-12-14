@@ -323,12 +323,6 @@ func UpdateExtClient(old *models.ExtClient, update *models.CustomExtClient) mode
 	if update.PostDown != nil {
 		new.PostDown = strings.Replace(*update.PostDown, "\r\n", "\n", -1)
 	}
-	// Tags are usually managed via the tags API. Extclient edit payloads often
-	// omit tags (nil); overwriting would drop the client from all tags. Only
-	// apply when the caller explicitly sends a tags map (including {} to clear).
-	if update.Tags != nil {
-		new.Tags = update.Tags.Map()
-	}
 	if update.Location != "" && update.Location != old.Location {
 		new.Location = update.Location
 	}
