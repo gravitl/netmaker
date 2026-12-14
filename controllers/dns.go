@@ -23,6 +23,7 @@ import (
 	"github.com/gravitl/netmaker/scope"
 	"github.com/gravitl/netmaker/servercfg"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func dnsHandlers(r *mux.Router) {
@@ -215,7 +216,7 @@ func listNs(w http.ResponseWriter, r *http.Request) {
 // @Security    oauth
 // @Produce     json
 // @Param       network query string true "Network ID"
-// @Param       q query string false "Search across name, description, servers and match domains"
+// @Param       q query string false "Search across name, description, servers, match domains and domains"
 // @Param       page query int false "Page number"
 // @Param       per_page query int false "Items per page"
 // @Success     200 {object} models.PaginatedResponse
@@ -225,6 +226,15 @@ func listNsPaginated(w http.ResponseWriter, r *http.Request) {
 	network := r.URL.Query().Get("network")
 	if network == "" {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network is required"), logic.BadReq))
+		return
+	}
+	err := (&schema.Network{Name: network}).Get(r.Context())
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network not found"), logic.BadReq))
+			return
+		}
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
 		return
 	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
