@@ -12,7 +12,6 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/gravitl/netmaker/db"
-	dbtypes "github.com/gravitl/netmaker/db/types"
 	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/logic"
 	"github.com/gravitl/netmaker/middleware"
@@ -125,35 +124,37 @@ func createTag(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
 	go func(ctx context.Context) {
-		nodeIDs := make([]interface{}, 0)
-		for _, node := range req.TaggedNodes {
-			if node.IsStatic {
-				extclient, err := logic.GetExtClient(ctx, node.StaticNode.ClientID, node.StaticNode.Network)
-				if err == nil && extclient.RemoteAccessClientID == "" {
-					if extclient.Tags == nil {
-						extclient.Tags = make(map[models.TagID]struct{})
-					}
-					extclient.Tags[tag.ID] = struct{}{}
-					logic.SaveExtClient(ctx, &extclient)
-				}
-				continue
-			}
-			node, err := logic.GetNodeByID(node.ID)
-			if err != nil {
-				continue
-			}
-			nodeIDs = append(nodeIDs, node.ID)
+		_tag := &schema.Tag{NetworkID: network.ID, Name: tag.TagName}
+		err := _tag.Get(ctx)
+		if err != nil {
+			logger.Log(0, fmt.Sprintf("failed to get tag %s: %v", tag.TagName, err.Error()))
+			return
 		}
 
-		if len(nodeIDs) > 0 {
-			err = (&schema.Node{}).AssignTag(
-				ctx,
-				tag.ID.String(),
-				dbtypes.WithFilter("network_id", network.ID),
-				dbtypes.WithFilter("id", nodeIDs...),
-			)
+		for _, node := range req.TaggedNodes {
+			member := &schema.TagMember{
+				TagID:     _tag.ID,
+				TenantID:  network.TenantID,
+				NetworkID: network.ID,
+			}
+			if node.IsStatic {
+				extclient, err := logic.GetExtClient(ctx, node.StaticNode.ClientID, node.StaticNode.Network)
+				if err != nil || extclient.RemoteAccessClientID != "" {
+					continue
+				}
+				member.SubjectType = schema.TagMemberSubjectTypeExtclient
+				member.SubjectID = extclient.ID
+			} else {
+				node, err := logic.GetNodeByID(node.ID)
+				if err != nil {
+					continue
+				}
+				member.SubjectType = schema.TagMemberSubjectTypeNode
+				member.SubjectID = node.ID.String()
+			}
+			err = member.Create(ctx)
 			if err != nil {
-				logger.Log(0, fmt.Sprintf("failed to assign tag %s to nodes: %v", tag.TagName, err.Error()))
+				logger.Log(0, fmt.Sprintf("failed to assign tag %s to %s %s: %v", tag.TagName, member.SubjectType, member.SubjectID, err.Error()))
 			}
 		}
 	}(ctx)
