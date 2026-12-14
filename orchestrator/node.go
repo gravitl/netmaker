@@ -286,11 +286,17 @@ func (n *NodeOrchestrator) CreateGateway(ctx context.Context, node *schema.Node,
 		}
 	}(*node.Host)
 
-	node.Tags[fmt.Sprintf("%s.%s", node.Network.Name, models.GwTagName)] = struct{}{}
-
 	err = node.Update(ctx)
 	if err != nil {
 		return err
+	}
+
+	if servercfg.IsPro {
+		gwTag := models.TagID(fmt.Sprintf("%s.%s", node.Network.Name, models.GwTagName))
+		err = logic.AddTagMember(ctx, node.Network, gwTag, schema.TagMemberSubjectTypeNode, node.ID)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
 	}
 
 	for _, relayedClientID := range ops.relayedClients {
