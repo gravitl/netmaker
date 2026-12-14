@@ -444,7 +444,8 @@ func DeleteNodeByID(ctx context.Context, node *models.Node) error {
 			NetworkID:   _node.NetworkID,
 		}).DeleteBySubject(ctx)
 		if err != nil {
-			return err
+			// the node is gone, so carry on with the rest of the cleanup.
+			slog.Error("failed to delete node tag members", "node", _node.ID, "error", err)
 		}
 	}
 
@@ -864,11 +865,16 @@ func (o *nodeConvertOpts) tagsOf(ctx context.Context, network *schema.Network, s
 	if tagMembers == nil {
 		var err error
 		tagMembers, err = ListTagMembers(ctx, subjectType, network.ID, subjectID)
-		if err != nil || len(tagMembers[subjectID]) == 0 {
+		if err != nil {
+			slog.Error("failed to list tag members", "subject_type", subjectType, "subject", subjectID, "error", err)
+			return map[models.TagID]struct{}{}
+		}
+		if len(tagMembers[subjectID]) == 0 {
 			return map[models.TagID]struct{}{}
 		}
 		tagNames, err = ListTagNames(ctx, network.ID)
 		if err != nil {
+			slog.Error("failed to list tags", "network", network.ID, "error", err)
 			return map[models.TagID]struct{}{}
 		}
 	}
