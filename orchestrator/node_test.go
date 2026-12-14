@@ -219,7 +219,14 @@ func (c *CENodeOrchestratorTestSuite) TestCreateNodeWithEnrollmentKey() {
 
 		node, err := GetRepository().NodeOrchestrator().CreateNode(c.ctx, host, network, UseKey(key))
 		c.Require().NoError(err)
-		c.Require().NotContains(node.Tags, key.Tags[0])
+		members, err := (&schema.TagMember{
+			SubjectType: schema.TagMemberSubjectTypeNode,
+			SubjectID:   node.ID,
+			TenantID:    node.TenantID,
+			NetworkID:   node.NetworkID,
+		}).ListBySubject(c.ctx)
+		c.Require().NoError(err)
+		c.Require().Empty(members)
 
 		testutils.DeleteNode(c.T(), c.ctx, node)
 	})
