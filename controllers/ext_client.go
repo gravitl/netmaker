@@ -623,13 +623,16 @@ func persistNewExtClient(ctx context.Context, node models.Node, host *schema.Hos
 	extclient.RemoteAccessClientID = custom.RemoteAccessClientID
 	extclient.IngressGatewayID = node.ID.String()
 	extclient.Network = node.Network
+	// tags are written to tag_members once the extclient is created.
+	var tags map[models.TagID]struct{}
 	if len(custom.Tags) > 0 {
 		resolved, err := resolveExtClientTags(ctx, node.Network, custom.Tags.Map())
 		if err != nil {
 			return extclient, err
 		}
-		extclient.Tags = resolved
-	} else if extclient.Tags == nil {
+		tags = resolved
+	}
+	if extclient.Tags == nil {
 		extclient.Tags = make(map[models.TagID]struct{})
 	}
 
@@ -736,6 +739,11 @@ func persistNewExtClient(ctx context.Context, node models.Node, host *schema.Hos
 	if err := logic.CreateExtClient(ctx, &extclient); err != nil {
 		releaseAddresses()
 		return extclient, err
+	}
+	if len(tags) > 0 {
+		if err := logic.SetTagMembers(ctx, parentNetwork, tags, schema.TagMemberSubjectTypeExtclient, extclient.ID); err != nil {
+			return extclient, err
+		}
 	}
 	return extclient, nil
 }
