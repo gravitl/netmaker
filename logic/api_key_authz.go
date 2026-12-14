@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
@@ -165,6 +166,19 @@ func RequiredPermissionForRequest(r *http.Request) schema.APIKeyPermission {
 	return schema.APIKeyPermissionModify
 }
 
+// isHostRoute reports whether the request targets a host-level route.
+func isHostRoute(r *http.Request) bool {
+	route := mux.CurrentRoute(r)
+	if route == nil {
+		return false
+	}
+	tpl, err := route.GetPathTemplate()
+	if err != nil {
+		return false
+	}
+	return strings.Contains(tpl, "host")
+}
+
 func isAPIKeyAllowedResource(targetRsrc string) bool {
 	switch targetRsrc {
 	case schema.NetworkRsrc.String(),
@@ -312,6 +326,12 @@ func AuthorizeAPIKeyRequest(ctx context.Context, r *http.Request) error {
 	targetRsrcID := r.Header.Get("TARGET_RSRC_ID")
 	if netID == "" && targetRsrc == schema.NetworkRsrc.String() {
 		netID = targetRsrcID
+	}
+
+	// Hosts are global, not network-scoped: api keys may only call host routes
+	// that carry a network (e.g. pending hosts, host network membership).
+	if netID == "" && isHostRoute(r) {
+		return errors.New(Forbidden_Msg)
 	}
 
 	// Creating a network is only allowed for all-networks keys with modify+.
