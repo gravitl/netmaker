@@ -328,8 +328,9 @@ func AuthorizeAPIKeyRequest(ctx context.Context, r *http.Request) error {
 		netID = targetRsrcID
 	}
 
-	// Hosts are global, not network-scoped: api keys may only call host routes
-	// that carry a network (e.g. pending hosts, host network membership).
+	// Hosts are global, not network-scoped: api keys may only reach host routes
+	// that carry a network (e.g. pending hosts). Handlers may still refuse api
+	// keys outright (addHostToNetwork, deleteHostFromNetwork).
 	if netID == "" && isHostRoute(r) {
 		return errors.New(Forbidden_Msg)
 	}
