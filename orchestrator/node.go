@@ -48,10 +48,6 @@ func (n *NodeOrchestrator) CreateNode(ctx context.Context, host *schema.Host, ne
 
 	if ops.useKey {
 		n.nodeExt.ConfigureAutoAssignGateway(node, ops.key)
-
-		for _, tag := range ops.key.Tags {
-			n.nodeExt.ConfigureTag(ctx, node, models.TagID(tag))
-		}
 	}
 
 	// TODO: allocate the addresses in the same transaction as the node, see
@@ -103,6 +99,12 @@ func (n *NodeOrchestrator) CreateNode(ctx context.Context, host *schema.Host, ne
 	if err != nil {
 		releaseAddresses()
 		return nil, err
+	}
+
+	if ops.useKey {
+		for _, tag := range ops.key.Tags {
+			n.nodeExt.ConfigureTag(ctx, node, models.TagID(tag))
+		}
 	}
 
 	host.Nodes = append(host.Nodes, node.ID)
@@ -291,13 +293,7 @@ func (n *NodeOrchestrator) CreateGateway(ctx context.Context, node *schema.Node,
 		return err
 	}
 
-	if servercfg.IsPro {
-		gwTag := models.TagID(fmt.Sprintf("%s.%s", node.Network.Name, models.GwTagName))
-		err = logic.AddTagMember(ctx, node.Network, gwTag, schema.TagMemberSubjectTypeNode, node.ID)
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-	}
+	n.nodeExt.ConfigureTag(ctx, node, models.TagID(fmt.Sprintf("%s.%s", node.Network.Name, models.GwTagName)))
 
 	for _, relayedClientID := range ops.relayedClients {
 		node.RelayedClients[relayedClientID] = struct{}{}
