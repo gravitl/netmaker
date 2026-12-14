@@ -3,6 +3,7 @@ package extensions
 import (
 	"context"
 
+	"github.com/gravitl/netmaker/logic"
 	"github.com/gravitl/netmaker/models"
 	proLogic "github.com/gravitl/netmaker/pro/logic"
 	"github.com/gravitl/netmaker/schema"
@@ -21,6 +22,6 @@ func (p *ProNodeExtensions) ConfigureTag(ctx context.Context, node *schema.Node,
 	}
 
 	if tag.Network.String() == node.Network.Name {
-		node.Tags[string(tagID)] = true
+		_ = logic.AddTagMember(ctx, node.Network, tagID, schema.TagMemberSubjectTypeNode, node.ID)
 	}
 }
