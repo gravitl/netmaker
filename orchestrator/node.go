@@ -293,7 +293,13 @@ func (n *NodeOrchestrator) CreateGateway(ctx context.Context, node *schema.Node,
 		return err
 	}
 
-	n.nodeExt.ConfigureTag(ctx, node, models.TagID(fmt.Sprintf("%s.%s", node.Network.Name, models.GwTagName)))
+	// written on CE as well, so that membership is correct if the network still
+	// has the gateways tag from a Pro install.
+	gwTag := models.TagID(fmt.Sprintf("%s.%s", node.Network.Name, models.GwTagName))
+	err = logic.AddTagMember(ctx, node.Network, gwTag, schema.TagMemberSubjectTypeNode, node.ID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
 
 	for _, relayedClientID := range ops.relayedClients {
 		node.RelayedClients[relayedClientID] = struct{}{}
