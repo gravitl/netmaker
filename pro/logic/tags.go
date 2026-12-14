@@ -157,9 +157,9 @@ func ListNetworkTags(ctx context.Context, netID schema.NetworkID) ([]models.Tag,
 	return tags, nil
 }
 
-// UpdateTag - syncs the tag's members with taggedNodes. Only the members
+// UpsertTaggedMembers - syncs the tag's members with taggedNodes. Only the members
 // that were added or removed are written. Returns whether anything changed.
-func UpdateTag(ctx context.Context, tagID models.TagID, taggedNodes []models.ApiNode) (bool, error) {
+func UpsertTaggedMembers(ctx context.Context, tagID models.TagID, taggedNodes []models.ApiNode) (bool, error) {
 	networkName, tagName, ok := strings.Cut(tagID.String(), ".")
 	if !ok {
 		return false, gorm.ErrRecordNotFound

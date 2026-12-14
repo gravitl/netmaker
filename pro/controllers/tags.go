@@ -125,38 +125,9 @@ func createTag(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
 	go func(ctx context.Context) {
-		_tag := &schema.Tag{NetworkID: network.ID, Name: tag.TagName}
-		err := _tag.Get(ctx)
+		_, err := proLogic.UpsertTaggedMembers(ctx, tag.ID, req.TaggedNodes)
 		if err != nil {
-			logger.Log(0, fmt.Sprintf("failed to get tag %s: %v", tag.TagName, err.Error()))
-			return
-		}
-
-		for _, node := range req.TaggedNodes {
-			member := &schema.TagMember{
-				TagID:     _tag.ID,
-				TenantID:  network.TenantID,
-				NetworkID: network.ID,
-			}
-			if node.IsStatic {
-				extclient, err := logic.GetExtClient(ctx, node.StaticNode.ClientID, node.StaticNode.Network)
-				if err != nil || extclient.RemoteAccessClientID != "" {
-					continue
-				}
-				member.SubjectType = schema.TagMemberSubjectTypeExtclient
-				member.SubjectID = extclient.ID
-			} else {
-				node, err := logic.GetNodeByID(node.ID)
-				if err != nil {
-					continue
-				}
-				member.SubjectType = schema.TagMemberSubjectTypeNode
-				member.SubjectID = node.ID.String()
-			}
-			err = member.Create(ctx)
-			if err != nil {
-				logger.Log(0, fmt.Sprintf("failed to assign tag %s to %s %s: %v", tag.TagName, member.SubjectType, member.SubjectID, err.Error()))
-			}
+			logger.Log(0, fmt.Sprintf("failed to assign tag %s: %v", tag.TagName, err.Error()))
 		}
 	}(ctx)
 	logic.LogEvent(r.Context(), &models.Event{
@@ -282,7 +253,7 @@ func updateTag(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
 	go func(ctx context.Context) {
-		changed, err := proLogic.UpdateTag(ctx, tag.ID, updateTag.TaggedNodes)
+		changed, err := proLogic.UpsertTaggedMembers(ctx, tag.ID, updateTag.TaggedNodes)
 		if err != nil {
 			slog.Error("failed to update tag members", "tag", tag.ID, "error", err)
 		}
