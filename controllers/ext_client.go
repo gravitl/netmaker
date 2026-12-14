@@ -1338,6 +1338,23 @@ func updateExtClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// same as create: tag names become <network>.<tag name>.
+	var tags map[models.TagID]struct{}
+	if update.Tags != nil {
+		tags, err = resolveExtClientTags(r.Context(), network, update.Tags.Map())
+		if err != nil {
+			errType := logic.Internal
+			if errors.Is(err, errExtClientTag) {
+				errType = logic.BadReq
+			}
+			logic.ReturnErrorResponse(w, r, logic.FormatError(err, errType))
+			return
+		}
+		if tags == nil {
+			tags = make(map[models.TagID]struct{})
+		}
+	}
+
 	if update.PublicKey != oldExtClient.PublicKey {
 		//remove old peer entry
 		replacePeers = true
@@ -1395,13 +1412,15 @@ func updateExtClient(w http.ResponseWriter, r *http.Request) {
 		parentNetwork := &schema.Network{Name: newclient.Network}
 		err := parentNetwork.Get(r.Context())
 		if err == nil {
-			err = logic.SetTagMembers(r.Context(), parentNetwork, update.Tags.Map(), schema.TagMemberSubjectTypeExtclient, newclient.ID)
+			err = logic.SetTagMembers(r.Context(), parentNetwork, tags, schema.TagMemberSubjectTypeExtclient, newclient.ID)
 		}
 		if err != nil {
 			slog.Error("failed to update ext client tags", "user", r.Header.Get("user"), "id", newclient.ClientID, "network", newclient.Network, "error", err)
 			logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
 			return
 		}
+		// so the response has the new tags.
+		newclient.Tags = tags
 	}
 	logger.Log(0, r.Header.Get("user"), "updated ext client", update.ClientID)
 
