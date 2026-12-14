@@ -1389,6 +1389,18 @@ func updateExtClient(w http.ResponseWriter, r *http.Request) {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
 		return
 	}
+	if update.Tags != nil {
+		parentNetwork := &schema.Network{Name: newclient.Network}
+		err := parentNetwork.Get(r.Context())
+		if err == nil {
+			err = logic.SetTagMembers(r.Context(), parentNetwork, update.Tags.Map(), schema.TagMemberSubjectTypeExtclient, newclient.ID)
+		}
+		if err != nil {
+			slog.Error("failed to update ext client tags", "user", r.Header.Get("user"), "id", newclient.ClientID, "network", newclient.Network, "error", err)
+			logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
+			return
+		}
+	}
 	logger.Log(0, r.Header.Get("user"), "updated ext client", update.ClientID)
 
 	if oldExtClient.ClientID != newclient.ClientID {
