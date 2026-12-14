@@ -41,7 +41,7 @@ func (n *NodeOrchestrator) CreateNode(ctx context.Context, host *schema.Host, ne
 		RelayedClients:     make(datatypes.JSONMap),
 		RelayedIGWClients:  make(datatypes.JSONMap),
 		AutoRelayedPeers:   datatypes.NewJSONType(make(map[string]string)),
-		Tags:               make(datatypes.JSONMap),
+		Tags:               make(datatypes.JSONMap), // dead write: not persisted, tags are in tag_members.
 		LastCheckIn:        time.Now(),
 		ExpirationDateTime: time.Now().AddDate(100, 1, 0),
 	}

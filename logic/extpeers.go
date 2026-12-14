@@ -881,7 +881,7 @@ func ConvertModelsExtClientToSchemaExtclient(extclient *models.ExtClient) (*sche
 		PostureCheckLastEvaluatedAt:       extclient.LastEvaluatedAt,
 		DeniedACLs:                        datatypes.NewJSONType(extclient.DeniedACLs),
 		RemoteAccessClientID:              extclient.RemoteAccessClientID,
-		Tags:                              datatypes.NewJSONType(extclient.Tags),
+		Tags:                              datatypes.NewJSONType(extclient.Tags), // dead write: not persisted, tags are in tag_members.
 		OS:                                extclient.OS,
 		OSFamily:                          extclient.OSFamily,
 		OSVersion:                         extclient.OSVersion,

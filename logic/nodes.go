@@ -1264,7 +1264,7 @@ func ConvertModelsNodeToSchemaNode(node *models.Node) *schema.Node {
 		UseTcpUplink:                      node.UseTcpUplink,
 		SelectedInternetEgressID:          node.SelectedInternetEgressID,
 		AutoRelayedPeers:                  datatypes.NewJSONType(node.AutoRelayedPeers),
-		Tags:                              tags,
+		Tags:                              tags, // dead write: not persisted, tags are in tag_members.
 		PostureCheckSeverity:              node.PostureCheckViolationSeverityLevel,
 		PostureCheckLastEvaluationCycleID: node.LastEvaluationCycleID,
 		PostureCheckLastEvaluatedAt:       node.LastEvaluatedAt,
