@@ -494,8 +494,9 @@ func getAllNodes(ctx context.Context, withViolations bool) ([]models.Node, error
 		return nil, err
 	}
 
+	withTags := WithTagMembers(ctx, schema.TagMemberSubjectTypeNode, "")
 	for i := range _nodes {
-		node := ConvertSchemaNodeToModelsNodeWithContext(ctx, &_nodes[i], SkipViolations())
+		node := ConvertSchemaNodeToModelsNodeWithContext(ctx, &_nodes[i], SkipViolations(), withTags)
 		ensureNodeMutex(node)
 		nodes = append(nodes, *node)
 	}
@@ -643,8 +644,9 @@ func GetNodesByIDs(ctx context.Context, ids []string) (map[string]models.Node, e
 		return nil, err
 	}
 	modelsNodes := make([]models.Node, len(_nodes))
+	withTags := WithTagMembers(ctx, schema.TagMemberSubjectTypeNode, "")
 	for i := range _nodes {
-		n := ConvertSchemaNodeToModelsNodeWithContext(ctx, &_nodes[i], SkipViolations())
+		n := ConvertSchemaNodeToModelsNodeWithContext(ctx, &_nodes[i], SkipViolations(), withTags)
 		ensureNodeMutex(n)
 		modelsNodes[i] = *n
 	}
@@ -706,8 +708,9 @@ func DeleteExpiredNodes(ctx context.Context) {
 				slog.Error("failed to retrieve all nodes", "error", err.Error())
 				return
 			}
+			withTags := WithTagMembers(db.WithContext(ctx), schema.TagMemberSubjectTypeNode, "")
 			for _, node := range nodes {
-				node := ConvertSchemaNodeToModelsNode(&node)
+				node := ConvertSchemaNodeToModelsNode(&node, withTags)
 				if !node.ExpirationDateTime.IsZero() && time.Now().After(node.ExpirationDateTime) {
 					DeleteNodesCh <- node
 					slog.Info("deleting expired node", "nodeid", node.ID)
@@ -1108,9 +1111,7 @@ func ConvertSchemaNodeToModelsNodeWithContext(ctx context.Context, _node *schema
 		}
 	}
 
-	for tagID := range _node.Tags {
-		node.Tags[models.TagID(tagID)] = struct{}{}
-	}
+	node.Tags = cfg.tagsOf(ctx, _node.Network, schema.TagMemberSubjectTypeNode, _node.ID)
 
 	return node
 }

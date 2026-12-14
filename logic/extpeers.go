@@ -201,10 +201,14 @@ func GetNetworkExtClients(ctx context.Context, network string) ([]models.ExtClie
 	if err != nil {
 		return nil, err
 	}
+	if len(_extclients) == 0 {
+		return []models.ExtClient{}, nil
+	}
 
 	extclients := make([]models.ExtClient, 0, len(_extclients))
+	withTags := WithTagMembers(ctx, schema.TagMemberSubjectTypeExtclient, _extclients[0].NetworkID)
 	for i := range _extclients {
-		extclients = append(extclients, *ConvertSchemaExtclientToModelsExtClientWithContext(ctx, &_extclients[i], SkipViolations()))
+		extclients = append(extclients, *ConvertSchemaExtclientToModelsExtClientWithContext(ctx, &_extclients[i], SkipViolations(), withTags))
 	}
 	return extclients, nil
 }
@@ -380,8 +384,9 @@ func listExtClients(ctx context.Context, options ...dbtypes.Option) ([]models.Ex
 	}
 
 	extclients := make([]models.ExtClient, 0, len(_extclients))
+	withTags := WithTagMembers(ctx, schema.TagMemberSubjectTypeExtclient, "")
 	for i := range _extclients {
-		extclients = append(extclients, *ConvertSchemaExtclientToModelsExtClientWithContext(ctx, &_extclients[i], SkipViolations()))
+		extclients = append(extclients, *ConvertSchemaExtclientToModelsExtClientWithContext(ctx, &_extclients[i], SkipViolations(), withTags))
 	}
 	return extclients, nil
 }
@@ -801,7 +806,7 @@ func ConvertSchemaExtclientToModelsExtClientWithContext(ctx context.Context, _ex
 		RemoteAccessClientID:              _extclient.RemoteAccessClientID,
 		PostUp:                            _extclient.PostUp,
 		PostDown:                          _extclient.PostDown,
-		Tags:                              _extclient.Tags.Data(),
+		Tags:                              cfg.tagsOf(ctx, _extclient.Network, schema.TagMemberSubjectTypeExtclient, _extclient.ID),
 		OS:                                _extclient.OS,
 		OSFamily:                          _extclient.OSFamily,
 		OSVersion:                         _extclient.OSVersion,

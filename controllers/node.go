@@ -390,10 +390,26 @@ func listNetworkNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	nodeIDs := make([]string, 0, len(_nodes))
+	for _, _node := range _nodes {
+		nodeIDs = append(nodeIDs, _node.ID)
+	}
+	tagMembers, err := logic.ListTagMembers(r.Context(), schema.TagMemberSubjectTypeNode, network.ID, nodeIDs...)
+	var tagNames map[string]string
+	if err == nil {
+		tagNames, err = logic.ListTagNames(r.Context(), network.ID)
+	}
+	if err != nil {
+		err = fmt.Errorf("failed to fetch nodes in network %s: error fetching tags: %v", networkName, err)
+		logger.Log(0, r.Header.Get("user"), err.Error())
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
+		return
+	}
 	nodes := make([]models.NodeWithHost, 0, len(_nodes))
 	for _, _node := range _nodes {
 		var node models.NodeWithHost
 		node.Fill(&_node)
+		node.SetTags(logic.TagKeys(network.Name, tagMembers[_node.ID], tagNames))
 		nodes = append(nodes, node)
 	}
 

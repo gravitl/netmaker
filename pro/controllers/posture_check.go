@@ -418,9 +418,10 @@ func listPostureCheckViolatedNodes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		withTags := logic.WithTagMembers(r.Context(), schema.TagMemberSubjectTypeNode, network.ID)
 		for i := range _nodes {
 			_nodes[i].Network = network
-			node := logic.ConvertSchemaNodeToModelsNodeWithContext(r.Context(), &_nodes[i])
+			node := logic.ConvertSchemaNodeToModelsNodeWithContext(r.Context(), &_nodes[i], withTags)
 			if node == nil {
 				continue
 			}

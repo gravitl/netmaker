@@ -218,9 +218,10 @@ func listNetworkExtClients(w http.ResponseWriter, r *http.Request) {
 	}
 
 	extclients := make([]models.ExtClient, 0, len(_extclients))
+	withTags := logic.WithTagMembers(r.Context(), schema.TagMemberSubjectTypeExtclient, network.ID)
 	for i := range _extclients {
 		_extclients[i].Network = network
-		extclients = append(extclients, *logic.ConvertSchemaExtclientToModelsExtClientWithContext(r.Context(), &_extclients[i], logic.SkipViolations()))
+		extclients = append(extclients, *logic.ConvertSchemaExtclientToModelsExtClientWithContext(r.Context(), &_extclients[i], logic.SkipViolations(), withTags))
 	}
 	logic.AttachExtClientViolations(r.Context(), extclients)
 
