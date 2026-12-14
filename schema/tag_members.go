@@ -109,6 +109,14 @@ func (m *TagMember) DeleteByTag(ctx context.Context) error {
 		Delete(&TagMember{}).Error
 }
 
+// DeleteByNetwork deletes the memberships of the subjects of the network.
+func (m *TagMember) DeleteByNetwork(ctx context.Context) error {
+	if m.NetworkID == "" {
+		return ErrTagMemberIdentifiersNotProvided
+	}
+	return m.tenantQuery(ctx).Where(fmt.Sprintf("%s.network_id = ?", tagMembersTable), m.NetworkID).Delete(&TagMember{}).Error
+}
+
 func (m *TagMember) DeleteBySubject(ctx context.Context) error {
 	query, err := m.subjectQuery(ctx)
 	if err != nil {

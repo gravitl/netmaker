@@ -436,6 +436,16 @@ func DeleteNodeByID(ctx context.Context, node *models.Node) error {
 
 	if nodeExists {
 		releaseNodeAddresses(ctx, _node)
+
+		err = (&schema.TagMember{
+			SubjectType: schema.TagMemberSubjectTypeNode,
+			SubjectID:   _node.ID,
+			TenantID:    _node.TenantID,
+			NetworkID:   _node.NetworkID,
+		}).DeleteBySubject(ctx)
+		if err != nil {
+			return err
+		}
 	}
 
 	err = _node.DeleteViolations(ctx)

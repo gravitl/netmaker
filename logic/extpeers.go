@@ -132,7 +132,20 @@ func UniqueIPNetStrList(ipnets []string) []string {
 // violations and its references in acl policies.
 func DeleteExtClient(ctx context.Context, extClient models.ExtClient) error {
 	_extClient := &schema.Extclient{ID: extClient.ID}
+	// fetch the extclient first, to delete its tag members once it is deleted.
+	if err := _extClient.Get(ctx); err != nil {
+		return err
+	}
 	if err := _extClient.Delete(ctx); err != nil {
+		return err
+	}
+	err := (&schema.TagMember{
+		SubjectType: schema.TagMemberSubjectTypeExtclient,
+		SubjectID:   _extClient.ID,
+		TenantID:    _extClient.TenantID,
+		NetworkID:   _extClient.NetworkID,
+	}).DeleteBySubject(ctx)
+	if err != nil {
 		return err
 	}
 	if err := _extClient.DeleteViolations(ctx); err != nil {
