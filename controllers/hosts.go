@@ -1136,6 +1136,11 @@ func bulkDeleteHosts(w http.ResponseWriter, r *http.Request) {
 // @Success     200 {string} string "OK"
 // @Failure     500 {object} models.ErrorResponse
 func addHostToNetwork(w http.ResponseWriter, r *http.Request) {
+	// api keys cannot add hosts to networks.
+	if logic.IsAPIKeyAuth(r.Context()) {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New(logic.Forbidden_Msg), logic.Forbidden))
+		return
+	}
 
 	var params = mux.Vars(r)
 	hostIDStr := params["hostid"]
@@ -1239,7 +1244,6 @@ func addHostToNetwork(w http.ResponseWriter, r *http.Request) {
 // @Success     200 {string} string "OK"
 // @Failure     500 {object} models.ErrorResponse
 func deleteHostFromNetwork(w http.ResponseWriter, r *http.Request) {
-
 	var params = mux.Vars(r)
 	hostIDStr := params["hostid"]
 	network := params["network"]
@@ -2165,6 +2169,15 @@ func rejectPendingHost(w http.ResponseWriter, r *http.Request) {
 			Code:    http.StatusBadRequest,
 			Message: err.Error(),
 		})
+		return
+	}
+	netID := r.URL.Query().Get("network")
+	if netID == "" {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network id param is missing"), logic.BadReq))
+		return
+	}
+	if p.Network != netID {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network mismatch"), logic.BadReq))
 		return
 	}
 	err = p.Delete(r.Context())
