@@ -19,6 +19,8 @@ const (
 	ZOMBIE_TIMEOUT = 6
 	// ZOMBIE_DELETE_TIME - timeout in minutes for zombie node deletion
 	ZOMBIE_DELETE_TIME = 10
+	// ZOMBIE_TENANT_CHECK_INTERVAL - interval in hours for picking up new tenants
+	ZOMBIE_TENANT_CHECK_INTERVAL = 1
 )
 
 var (
@@ -53,19 +55,40 @@ func CheckZombies(ctx context.Context, _node *schema.Node) {
 	}
 }
 
-// ManageZombies - lists tenants and starts a per-tenant zombie-management worker for each.
+// ManageZombies - starts a zombie-management worker for each tenant, and checks every hour
+// for tenants that do not have one yet.
 func ManageZombies(ctx context.Context) {
 	logger.Log(2, "Zombie management started")
-	tenants, err := (&schema.Tenant{}).List(db.WithContext(ctx))
-	if err != nil {
-		logger.Log(1, "failed to list tenants for zombie management", err.Error())
+	// tenants that already have a worker
+	started := make(map[string]struct{})
+	startNewTenants := func() {
+		tenants, err := (&schema.Tenant{}).List(db.WithContext(ctx))
+		if err != nil {
+			logger.Log(1, "failed to list tenants for zombie management", err.Error())
+			return
+		}
+		for _, tenant := range tenants {
+			if _, ok := started[tenant.ID]; ok {
+				continue
+			}
+			started[tenant.ID] = struct{}{}
+			tenantCtx := scope.WithContext(db.WithContext(ctx), scope.TenantScope, tenant.ID)
+			go manageTenantZombies(tenantCtx)
+		}
 	}
-	for _, tenant := range tenants {
-		tenantCtx := scope.WithContext(db.WithContext(ctx), scope.TenantScope, tenant.ID)
-		go manageTenantZombies(tenantCtx)
+
+	startNewTenants()
+	ticker := time.NewTicker(time.Hour * ZOMBIE_TENANT_CHECK_INTERVAL)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			close(DeleteNodesCh)
+			return
+		case <-ticker.C:
+			startNewTenants()
+		}
 	}
-	<-ctx.Done()
-	close(DeleteNodesCh)
 }
 
 // manageTenantZombies - goroutine which adds/removes/deletes nodes from a single tenant's
