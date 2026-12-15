@@ -263,6 +263,9 @@ func ValidateInetGwReq(ctx context.Context, node *schema.Node, req models.InetNo
 		if err != nil {
 			return err
 		}
+		if node.Network == nil || clientNode.Network != node.Network.Name {
+			return fmt.Errorf("node %s does not belong to the internet gateway's network", clientNodeID)
+		}
 		if clientNode.IsAutoRelay {
 			return errors.New("failover node cannot be set to use internet gateway")
 		}

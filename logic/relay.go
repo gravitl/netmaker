@@ -79,6 +79,9 @@ func ValidateRelay(ctx context.Context, relay models.RelayRequest, update bool) 
 			}
 			return err
 		}
+		if relayedNode.Network != node.Network {
+			return errors.New("relayed node (" + relayedNodeID + ") does not belong to the relay's network")
+		}
 		if relayedNode.IsIngressGateway {
 			return errors.New("cannot relay an ingress gateway (" + relayedNodeID + ")")
 		}
