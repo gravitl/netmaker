@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"github.com/gravitl/netmaker/db"
+	"github.com/gravitl/netmaker/db/expr"
 	dbtypes "github.com/gravitl/netmaker/db/types"
 	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/logic"
@@ -291,7 +292,7 @@ func listEgress(w http.ResponseWriter, r *http.Request) {
 // @Param       status query []string false "Filter by status" Enums(active, inactive)
 // @Param       nat query []string false "Filter by NAT mode" Enums(disabled, direct, virtual)
 // @Param       route_type query []string false "Filter by route type" Enums(site, apps, internet)
-// @Param       q query string false "Search across name, description, range, virtual range and domains"
+// @Param       q query string false "Search across name, description, range, virtual range, domains, peer names and tag names"
 // @Param       page query int false "Page number"
 // @Param       per_page query int false "Items per page"
 // @Success     200 {object} models.PaginatedResponse
@@ -299,12 +300,12 @@ func listEgress(w http.ResponseWriter, r *http.Request) {
 // @Failure     500 {object} models.ErrorResponse
 func listEgressPaginated(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
-	network := query.Get("network")
-	if network == "" {
+	network := &schema.Network{Name: query.Get("network")}
+	if network.Name == "" {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network is required"), logic.BadReq))
 		return
 	}
-	err := (&schema.Network{Name: network}).Get(r.Context())
+	err := network.Get(r.Context())
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network not found"), logic.BadReq))
@@ -343,10 +344,10 @@ func listEgressPaginated(w http.ResponseWriter, r *http.Request) {
 		dbtypes.WithFilter("status", statusFilter...),
 		dbtypes.WithFilter("egress_type", typeFilter...),
 		egressNATFilter(query["nat"]),
-		dbtypes.WithSearchQuery(query.Get("q"), "name", "description", "range", "virtual_range", "domains"),
+		egressSearchFilter(query.Get("q"), network),
 	}
 
-	e := schema.Egress{Network: network}
+	e := schema.Egress{Network: network.Name}
 	list, err := e.ListByNetwork(r.Context(), append(filters, dbtypes.InDescOrder("created_at"), dbtypes.WithPagination(page, perPage))...)
 	if err != nil {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(fmt.Errorf("error listing egress resources: %w", err), logic.Internal))
@@ -358,6 +359,27 @@ func listEgressPaginated(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logic.ReturnSuccessResponseWithJson(w, r, models.PaginatedResponse{Data: list, Page: page, PerPage: perPage, Total: total, TotalPages: max(1, (total+perPage-1)/perPage)}, "fetched egress resource list")
+}
+
+// egressSearchFilter matches q against the egress itself, the host names of its peers and the names of its tags.
+func egressSearchFilter(q string, network *schema.Network) dbtypes.Option {
+	return func(tx *gorm.DB) *gorm.DB {
+		if q == "" {
+			return tx
+		}
+		fresh := tx.Session(&gorm.Session{NewDB: true})
+		// egress.nodes is keyed by node id, egress.tags by "<network>.<tag name>".
+		peers := dbtypes.WithSearchQuery(q, "h.name")(fresh.Table("nodes_v1 n").Select("n.id").
+			Joins("JOIN hosts_v1 h ON CAST(h.id AS TEXT) = n.host_id").
+			Where("n.network_id = ?", network.ID))
+		tags := dbtypes.WithSearchQuery(q, "name")(fresh.Table("tags_v1").Select("CAST(? AS TEXT) || name", network.Name+".").
+			Where("network_id = ?", network.ID))
+		return tx.Where(
+			dbtypes.WithSearchQuery(q, "name", "description", "range", "virtual_range", "domains")(fresh).
+				Or(expr.WhereHasKeyIn("egresses.nodes", peers)).
+				Or(expr.WhereHasKeyIn("egresses.tags", tags)),
+		)
+	}
 }
 
 // egressNATFilter matches any of the given NAT modes: disabled, direct or virtual.
