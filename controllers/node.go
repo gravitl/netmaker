@@ -1246,7 +1246,9 @@ func bulkDeleteNodes(w http.ResponseWriter, r *http.Request) {
 // @Failure     400 {object} models.ErrorResponse
 func bulkUpdateNodeStatus(w http.ResponseWriter, r *http.Request) {
 	network := mux.Vars(r)["network"]
-	if err := (&schema.Network{Name: network}).Get(r.Context()); err != nil {
+	net := &schema.Network{Name: network}
+	err := net.Get(r.Context())
+	if err != nil {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(fmt.Errorf("network %s not found", network), logic.BadReq))
 		return
 	}
@@ -1270,15 +1272,14 @@ func bulkUpdateNodeStatus(w http.ResponseWriter, r *http.Request) {
 	ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
 	go func(ctx context.Context) {
 		var nodeIDs []interface{}
-		// filter out invalid node IDs.
-		for _, nodeID := range req.IDs {
-			node := &schema.Node{
-				ID: nodeID,
-			}
-			exists, err := node.Exists(ctx)
-			if err == nil && exists {
-				nodeIDs = append(nodeIDs, nodeID)
-			}
+		// keep only existing nodes that belong to the url network.
+		nodes, err := (&schema.Node{}).ListByIDs(ctx, req.IDs, dbtypes.WithFilter("network_id", net.ID))
+		if err != nil {
+			slog.Error("bulk node status: failed to fetch nodes", "error", err)
+			return
+		}
+		for _, node := range nodes {
+			nodeIDs = append(nodeIDs, node.ID)
 		}
 
 		if len(nodeIDs) == 0 {
@@ -1295,7 +1296,7 @@ func bulkUpdateNodeStatus(w http.ResponseWriter, r *http.Request) {
 		} else {
 			nodeUpdate.Status = schema.Disconnected
 		}
-		err := nodeUpdate.UpdateConnectedStatus(ctx, dbtypes.WithFilter("id", nodeIDs...))
+		err = nodeUpdate.UpdateConnectedStatus(ctx, dbtypes.WithFilter("id", nodeIDs...))
 		if err != nil {
 			slog.Error("bulk node status: failed to update nodes connected status", "error", err)
 			return
