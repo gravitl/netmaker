@@ -129,7 +129,7 @@ func listTagsPaginated(w http.ResponseWriter, r *http.Request) {
 		hasPageTag := func(col string) dbtypes.Option {
 			exprs := make([]clause.Expression, 0, len(_tags))
 			for _, t := range _tags {
-				exprs = append(exprs, expr.WhereHasKey(col, string(t.ID)))
+				exprs = append(exprs, expr.WhereHasKey(col, netID+"."+t.Name))
 			}
 			return func(db *gorm.DB) *gorm.DB { return db.Where(clause.Or(exprs...)) }
 		}
