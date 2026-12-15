@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,6 +29,47 @@ import (
 	"golang.org/x/exp/slog"
 	"gorm.io/gorm"
 )
+
+const pqcSignalRateLimitMax = 10
+
+var (
+	pqcSignalRateMu sync.Mutex
+	pqcSignalRates  = map[string][]time.Time{}
+)
+
+// allowPQCSignal enforces a simple in-memory per from→to host rate limit
+// for PQC recovery signals (max 10 per minute).
+func allowPQCSignal(fromHostID, toHostID string) bool {
+	key := fromHostID + "->" + toHostID
+	now := time.Now()
+	windowStart := now.Add(-time.Minute)
+
+	pqcSignalRateMu.Lock()
+	defer pqcSignalRateMu.Unlock()
+
+	times := pqcSignalRates[key]
+	filtered := times[:0]
+	for _, t := range times {
+		if t.After(windowStart) {
+			filtered = append(filtered, t)
+		}
+	}
+	if len(filtered) >= pqcSignalRateLimitMax {
+		pqcSignalRates[key] = filtered
+		return false
+	}
+	pqcSignalRates[key] = append(filtered, now)
+	return true
+}
+
+func isPQCSignalAction(action models.SignalAction) bool {
+	switch action {
+	case models.PQCInvalidate, models.PQCRecoveryAck, models.PQCRecoveryCommit, models.PQCRecoveryStatus:
+		return true
+	default:
+		return false
+	}
+}
 
 func hostHandlers(r *mux.Router) {
 	r.HandleFunc("/api/hosts", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(getHosts)))).
@@ -1552,6 +1594,22 @@ func signalPeer(w http.ResponseWriter, r *http.Request) {
 	if errResp != nil {
 		logic.ReturnErrorResponse(w, r, *errResp)
 		return
+	}
+	if isPQCSignalAction(signal.Action) {
+		if signal.Action == models.PQCInvalidate || signal.Action == models.PQCRecoveryCommit {
+			if signal.RecoveryID == "" {
+				logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("recovery_id is required for this PQC signal"), logic.BadReq))
+				return
+			}
+		}
+		if signal.ExpiryUnix != 0 && signal.ExpiryUnix < time.Now().Unix() {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal expiry_unix is in the past"), logic.BadReq))
+			return
+		}
+		if !allowPQCSignal(currentHost.ID.String(), signal.ToHostID) {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal rate limit exceeded"), logic.BadReq))
+			return
+		}
 	}
 	toNode, err := logic.GetNodeByID(signal.ToNodeID)
 	if err != nil || toNode.Network != fromNode.Network || toNode.HostID.String() != signal.ToHostID {

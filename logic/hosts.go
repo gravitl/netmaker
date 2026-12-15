@@ -186,6 +186,7 @@ func CreateHost(ctx context.Context, h *schema.Host) error {
 		h.DNS = "no"
 	}
 	h.ManageSSH = GetServerSettings(ctx).ManageSSH
+	h.EnablePQC = GetServerSettings(ctx).EnablePQC
 
 	checkForZombieHosts(ctx, h)
 	return h.Upsert(ctx)

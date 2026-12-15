@@ -164,6 +164,14 @@ const (
 	ConnNegotiation SignalAction = "CONNECTION_NEGOTIATION"
 	// RelayME - action to relay the peer
 	RelayME SignalAction = "RELAY_ME"
+	// PQCInvalidate - invalidate a post-quantum PSK negotiation
+	PQCInvalidate SignalAction = "PQC_INVALIDATE"
+	// PQCRecoveryAck - acknowledge PQC recovery
+	PQCRecoveryAck SignalAction = "PQC_RECOVERY_ACK"
+	// PQCRecoveryCommit - commit PQC recovery
+	PQCRecoveryCommit SignalAction = "PQC_RECOVERY_COMMIT"
+	// PQCRecoveryStatus - report PQC recovery status
+	PQCRecoveryStatus SignalAction = "PQC_RECOVERY_STATUS"
 )
 
 // HostUpdate - struct for host update
@@ -197,4 +205,10 @@ type Signal struct {
 	Action               SignalAction     `json:"action"`
 	IsPro                bool             `json:"is_pro"`
 	TimeStamp            int64            `json:"timestamp"`
+	InstanceID           string           `json:"instance_id,omitempty"`
+	RecoveryID           string           `json:"recovery_id,omitempty"`
+	Reason               string           `json:"reason,omitempty"`
+	ProtocolVersion      uint16           `json:"protocol_version,omitempty"`
+	KeyEpoch             uint64           `json:"key_epoch,omitempty"`
+	ExpiryUnix           int64            `json:"expiry_unix,omitempty"`
 }
