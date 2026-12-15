@@ -22,18 +22,12 @@ const (
 )
 
 var (
-	// zombieChans and hostZombieChans map tenant ID -> that tenant's zombie-candidate channel.
-	zombieChans     sync.Map
-	hostZombieChans sync.Map
+	// zombieChans maps tenant ID -> that tenant's zombie-candidate channel.
+	zombieChans sync.Map
 )
 
 func zombieChan(tenantID string) chan uuid.UUID {
 	ch, _ := zombieChans.LoadOrStore(tenantID, make(chan uuid.UUID, 10))
-	return ch.(chan uuid.UUID)
-}
-
-func hostZombieChan(tenantID string) chan uuid.UUID {
-	ch, _ := hostZombieChans.LoadOrStore(tenantID, make(chan uuid.UUID, 10))
 	return ch.(chan uuid.UUID)
 }
 
@@ -59,36 +53,6 @@ func CheckZombies(ctx context.Context, _node *schema.Node) {
 	}
 }
 
-// checkForZombieHosts - checks if new host has the same macAddress as an existing host
-// if true, existing host is added to host zombie collection
-func checkForZombieHosts(ctx context.Context, h *schema.Host) {
-	hosts, err := (&schema.Host{}).ListAll(db.WithContext(ctx))
-	if err != nil {
-		logger.Log(3, "error retrieving all hosts", err.Error())
-	}
-	hostZombies := hostZombieChan(scope.ID(ctx))
-	for _, existing := range hosts {
-		if existing.ID == h.ID {
-			//probably an unnecessary check as new host should not be in database yet, but just in case
-			//skip self
-			continue
-		}
-		if existing.MacAddress.String() == h.MacAddress.String() {
-			//add to hostZombies
-			hostZombies <- existing.ID
-			//add all nodes belonging to host to zombile list
-			for _, node := range existing.Nodes {
-				id, err := uuid.Parse(node)
-				if err != nil {
-					logger.Log(3, "error parsing uuid from host.Nodes", err.Error())
-					continue
-				}
-				hostZombies <- id
-			}
-		}
-	}
-}
-
 // ManageZombies - lists tenants and starts a per-tenant zombie-management worker for each.
 func ManageZombies(ctx context.Context) {
 	logger.Log(2, "Zombie management started")
@@ -109,8 +73,7 @@ func ManageZombies(ctx context.Context) {
 func manageTenantZombies(ctx context.Context) {
 	tenantID := scope.ID(ctx)
 	zombieCh := zombieChan(tenantID)
-	hostZombieCh := hostZombieChan(tenantID)
-	var zombies, hostZombies []uuid.UUID
+	var zombies []uuid.UUID
 
 	go initializeZombies(ctx)
 	go checkPendingRemovalNodes(ctx)
@@ -124,8 +87,6 @@ func manageTenantZombies(ctx context.Context) {
 			return
 		case id := <-zombieCh:
 			zombies = append(zombies, id)
-		case id := <-hostZombieCh:
-			hostZombies = append(hostZombies, id)
 		case <-ticker.C: // run this check 4 times a day
 			logger.Log(3, "checking for zombie nodes", "tenant", tenantID)
 			cleanupOrphanedNodes(ctx)
@@ -148,25 +109,6 @@ func manageTenantZombies(ctx context.Context) {
 						DeleteNodesCh <- &node
 						logger.Log(1, "deleting zombie node", node.ID.String())
 						zombies = append(zombies[:i], zombies[i+1:]...)
-					}
-				}
-			}
-			if len(hostZombies) > 0 {
-				logger.Log(3, "checking host zombies")
-				for i := len(hostZombies) - 1; i >= 0; i-- {
-					host := &schema.Host{ID: hostZombies[i]}
-					err := host.Get(ctx)
-					if err != nil {
-						logger.Log(1, "error retrieving zombie host", err.Error())
-						logger.Log(1, "deleting ", host.ID.String(), " from zombie list")
-						hostZombies = append(hostZombies[:i], hostZombies[i+1:]...)
-						continue
-					}
-					if len(host.Nodes) == 0 {
-						if err := RemoveHost(ctx, host, true); err != nil {
-							logger.Log(0, "error deleting zombie host", host.ID.String(), err.Error())
-						}
-						hostZombies = append(hostZombies[:i], hostZombies[i+1:]...)
 					}
 				}
 			}
