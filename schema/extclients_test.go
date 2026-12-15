@@ -14,7 +14,6 @@ import (
 	testutils "github.com/gravitl/netmaker/test/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -40,7 +39,6 @@ func createExtclient(t *testing.T, ctx context.Context, network *schema.Network,
 		NetworkID: network.ID,
 		Name:      name,
 		Enabled:   true,
-		Tags:      datatypes.NewJSONType(map[schema.TagID]struct{}{"tag-1": {}}),
 	}
 	require.NoError(t, extclient.Create(ctx))
 	return extclient
@@ -79,7 +77,6 @@ func TestExtclient_Get(t *testing.T) {
 		assert.Equal(t, "client-1", got.Name)
 		assert.Equal(t, network.ID, got.NetworkID)
 		assert.True(t, got.Enabled)
-		assert.Contains(t, got.Tags.Data(), schema.TagID("tag-1"))
 		assert.Nil(t, got.Network)
 	})
 
@@ -163,7 +160,6 @@ func TestExtclient_Update(t *testing.T) {
 	assert.Equal(t, "client-renamed", got.Name, "rename keeps the id")
 	assert.False(t, got.Enabled, "zero values are written")
 	assert.Equal(t, "1.1.1.1", got.DNS)
-	assert.Empty(t, got.Tags.Data(), "all fields are overwritten")
 	assert.Equal(t, "tenant-1", got.TenantID, "tenant is not overwritten")
 	assert.WithinDuration(t, createdAt, got.CreatedAt, time.Second, "created at is not overwritten")
 

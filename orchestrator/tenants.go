@@ -121,6 +121,7 @@ func (t *TenantOrchestrator) TeardownTenant(ctx context.Context, tenantID string
 		{"dns_entries", (&schema.DNSEntry{}).DeleteAll},
 		{"extclients", (&schema.Extclient{}).DeleteAll},
 		{"tags", (&schema.Tag{}).DeleteAll},
+		{"tag_members", (&schema.TagMember{}).DeleteAll},
 		{"acl_records", (&schema.AclRecord{}).DeleteAll},
 		{"enrollment_keys", (&schema.EnrollmentKey{}).DeleteAll},
 		{"posture_checks", func(ctx context.Context) error { return (&schema.PostureCheck{}).Delete(ctx) }},

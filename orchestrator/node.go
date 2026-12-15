@@ -41,17 +41,13 @@ func (n *NodeOrchestrator) CreateNode(ctx context.Context, host *schema.Host, ne
 		RelayedClients:     make(datatypes.JSONMap),
 		RelayedIGWClients:  make(datatypes.JSONMap),
 		AutoRelayedPeers:   datatypes.NewJSONType(make(map[string]string)),
-		Tags:               make(datatypes.JSONMap),
+		Tags:               make(datatypes.JSONMap), // dead write: not persisted, tags are in tag_members.
 		LastCheckIn:        time.Now(),
 		ExpirationDateTime: time.Now().AddDate(100, 1, 0),
 	}
 
 	if ops.useKey {
 		n.nodeExt.ConfigureAutoAssignGateway(node, ops.key)
-
-		for _, tag := range ops.key.Tags {
-			n.nodeExt.ConfigureTag(ctx, node, models.TagID(tag))
-		}
 	}
 
 	// TODO: allocate the addresses in the same transaction as the node, see
@@ -103,6 +99,12 @@ func (n *NodeOrchestrator) CreateNode(ctx context.Context, host *schema.Host, ne
 	if err != nil {
 		releaseAddresses()
 		return nil, err
+	}
+
+	if ops.useKey {
+		for _, tag := range ops.key.Tags {
+			n.nodeExt.ConfigureTag(ctx, node, models.TagID(tag))
+		}
 	}
 
 	host.Nodes = append(host.Nodes, node.ID)
@@ -286,10 +288,16 @@ func (n *NodeOrchestrator) CreateGateway(ctx context.Context, node *schema.Node,
 		}
 	}(*node.Host)
 
-	node.Tags[fmt.Sprintf("%s.%s", node.Network.Name, models.GwTagName)] = struct{}{}
-
 	err = node.Update(ctx)
 	if err != nil {
+		return err
+	}
+
+	// written on CE as well, so that membership is correct if the network still
+	// has the gateways tag from a Pro install.
+	gwTag := models.TagID(fmt.Sprintf("%s.%s", node.Network.Name, models.GwTagName))
+	err = logic.AddTagMember(ctx, node.Network, gwTag, schema.TagMemberSubjectTypeNode, node.ID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
 

@@ -12,7 +12,6 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/gravitl/netmaker/db"
-	dbtypes "github.com/gravitl/netmaker/db/types"
 	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/logic"
 	"github.com/gravitl/netmaker/middleware"
@@ -21,6 +20,7 @@ import (
 	proLogic "github.com/gravitl/netmaker/pro/logic"
 	"github.com/gravitl/netmaker/schema"
 	"github.com/gravitl/netmaker/scope"
+	"golang.org/x/exp/slog"
 )
 
 func TagHandlers(r *mux.Router) {
@@ -125,36 +125,9 @@ func createTag(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
 	go func(ctx context.Context) {
-		nodeIDs := make([]interface{}, 0)
-		for _, node := range req.TaggedNodes {
-			if node.IsStatic {
-				extclient, err := logic.GetExtClient(ctx, node.StaticNode.ClientID, node.StaticNode.Network)
-				if err == nil && extclient.RemoteAccessClientID == "" {
-					if extclient.Tags == nil {
-						extclient.Tags = make(map[models.TagID]struct{})
-					}
-					extclient.Tags[tag.ID] = struct{}{}
-					logic.SaveExtClient(ctx, &extclient)
-				}
-				continue
-			}
-			node, err := logic.GetNodeByID(node.ID)
-			if err != nil {
-				continue
-			}
-			nodeIDs = append(nodeIDs, node.ID)
-		}
-
-		if len(nodeIDs) > 0 {
-			err = (&schema.Node{}).AssignTag(
-				ctx,
-				tag.ID.String(),
-				dbtypes.WithFilter("network_id", network.ID),
-				dbtypes.WithFilter("id", nodeIDs...),
-			)
-			if err != nil {
-				logger.Log(0, fmt.Sprintf("failed to assign tag %s to nodes: %v", tag.TagName, err.Error()))
-			}
+		_, err := proLogic.UpsertTaggedMembers(ctx, tag.ID, req.TaggedNodes)
+		if err != nil {
+			logger.Log(0, fmt.Sprintf("failed to assign tag %s: %v", tag.TagName, err.Error()))
 		}
 	}(ctx)
 	logic.LogEvent(r.Context(), &models.Event{
@@ -232,6 +205,9 @@ func updateTag(w http.ResponseWriter, r *http.Request) {
 		Origin:    schema.Dashboard,
 	}
 	updateTag.NewName = strings.TrimSpace(updateTag.NewName)
+	if updateTag.NewName == tag.TagName {
+		updateTag.NewName = ""
+	}
 	var newID models.TagID
 	if updateTag.NewName != "" {
 		// validate name
@@ -241,35 +217,57 @@ func updateTag(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		newID = models.TagID(fmt.Sprintf("%s.%s", tag.Network, updateTag.NewName))
-		tag.ID = newID
-		tag.TagName = updateTag.NewName
-		err = proLogic.InsertTag(r.Context(), tag)
+		_, err = proLogic.GetTag(r.Context(), newID)
+		if err == nil {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(fmt.Errorf("tag `%s` exists already", newID), "badrequest"))
+			return
+		}
+	}
+	colorChanged := updateTag.ColorCode != "" && updateTag.ColorCode != tag.ColorCode
+	if updateTag.NewName != "" || colorChanged {
+		_tag := &schema.Tag{
+			Name:    tag.TagName,
+			Network: &schema.Network{Name: tag.Network.String()},
+		}
+		err = _tag.Get(r.Context())
+		if err == nil {
+			if updateTag.NewName != "" {
+				_tag.Name = updateTag.NewName
+			}
+			if colorChanged {
+				_tag.ColorCode = updateTag.ColorCode
+			}
+			err = _tag.Update(r.Context())
+		}
 		if err != nil {
 			logic.ReturnErrorResponse(w, r, logic.FormatError(err, "badrequest"))
 			return
 		}
-		// delete old Tag entry
-		proLogic.DeleteTag(r.Context(), updateTag.ID, false)
-	}
-	if updateTag.ColorCode != "" && updateTag.ColorCode != tag.ColorCode {
-		tag.ColorCode = updateTag.ColorCode
-		err = proLogic.UpsertTag(r.Context(), tag)
-		if err != nil {
-			logic.ReturnErrorResponse(w, r, logic.FormatError(err, "badrequest"))
-			return
+		if updateTag.NewName != "" {
+			tag.ID = newID
+			tag.TagName = updateTag.NewName
+		}
+		if colorChanged {
+			tag.ColorCode = updateTag.ColorCode
 		}
 	}
 	ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
 	go func(ctx context.Context) {
-		proLogic.UpdateTag(ctx, updateTag, newID)
+		changed, err := proLogic.UpsertTaggedMembers(ctx, tag.ID, updateTag.TaggedNodes)
+		if err != nil {
+			slog.Error("failed to update tag members", "tag", tag.ID, "error", err)
+		}
 		if updateTag.NewName != "" {
 			proLogic.UpdateDeviceTag(ctx, updateTag.ID, newID, tag.Network)
+			changed = true
 		}
-		mq.PublishPeerUpdate(ctx, false)
+		if changed {
+			mq.PublishPeerUpdate(ctx, false)
+		}
 	}(ctx)
 	e.Diff.New = updateTag
 	logic.LogEvent(r.Context(), e)
-	var res models.TagListRespNodes = models.TagListRespNodes{
+	var res = models.TagListRespNodes{
 		Tag:         tag,
 		UsedByCnt:   len(updateTag.TaggedNodes),
 		TaggedNodes: updateTag.TaggedNodes,

@@ -320,6 +320,14 @@ type NodeWithHost struct {
 	UpdatedAt                         time.Time                             `json:"updated_at"`
 }
 
+// SetTags sets the tags of the node, as loaded from tag_members.
+func (n *NodeWithHost) SetTags(tags map[TagID]struct{}) {
+	n.Tags = make(datatypes.JSONMap, len(tags))
+	for tagID := range tags {
+		n.Tags[tagID.String()] = struct{}{}
+	}
+}
+
 func (n *NodeWithHost) Fill(_node *schema.Node) {
 	n.ID = _node.ID
 	n.TenantID = _node.TenantID
@@ -343,7 +351,7 @@ func (n *NodeWithHost) Fill(_node *schema.Node) {
 	n.UseTcpUplink = _node.UseTcpUplink
 	n.SelectedInternetEgressID = _node.SelectedInternetEgressID
 	n.AutoRelayedPeers = _node.AutoRelayedPeers
-	n.Tags = _node.Tags
+	n.Tags = datatypes.JSONMap{}
 	n.PostureCheckSeverity = _node.PostureCheckSeverity
 	n.PostureCheckLastEvaluationCycleID = _node.PostureCheckLastEvaluationCycleID
 	n.PostureCheckLastEvaluatedAt = _node.PostureCheckLastEvaluatedAt

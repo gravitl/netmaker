@@ -59,9 +59,18 @@ func GetHostNodes(host *schema.Host) []models.Node {
 		}
 		return nodes
 	}
+	nodeIDs := make([]string, 0, len(schemaNodes))
+	for _, node := range schemaNodes {
+		nodeIDs = append(nodeIDs, node.ID)
+	}
+	var opts []NodeConvertOption
+	if len(nodeIDs) > 0 {
+		// the host's nodes can be in different networks.
+		opts = append(opts, WithTagMembers(ctx, schema.TagMemberSubjectTypeNode, "", nodeIDs...))
+	}
 	nodes := make([]models.Node, 0, len(schemaNodes))
 	for i := range schemaNodes {
-		n := ConvertSchemaNodeToModelsNode(&schemaNodes[i])
+		n := ConvertSchemaNodeToModelsNode(&schemaNodes[i], opts...)
 		ensureNodeMutex(n)
 		nodes = append(nodes, *n)
 	}
@@ -134,13 +143,20 @@ func SyncHostNodesFromDB(ctx context.Context, host *schema.Host) ([]models.Node,
 	if err != nil {
 		return nil, err
 	}
-	nodes := make([]models.Node, 0, len(schemaNodes))
 	ids := make([]string, 0, len(schemaNodes))
+	for _, node := range schemaNodes {
+		ids = append(ids, node.ID)
+	}
+	var opts []NodeConvertOption
+	if len(ids) > 0 {
+		// the host's nodes can be in different networks.
+		opts = append(opts, WithTagMembers(ctx, schema.TagMemberSubjectTypeNode, "", ids...))
+	}
+	nodes := make([]models.Node, 0, len(schemaNodes))
 	for i := range schemaNodes {
-		n := ConvertSchemaNodeToModelsNode(&schemaNodes[i])
+		n := ConvertSchemaNodeToModelsNode(&schemaNodes[i], opts...)
 		ensureNodeMutex(n)
 		nodes = append(nodes, *n)
-		ids = append(ids, schemaNodes[i].ID)
 	}
 	if err := ReconcileHostNodeIDs(ctx, host, ids); err != nil {
 		return nodes, err
@@ -436,6 +452,17 @@ func DeleteNodeByID(ctx context.Context, node *models.Node) error {
 
 	if nodeExists {
 		releaseNodeAddresses(ctx, _node)
+
+		err = (&schema.TagMember{
+			SubjectType: schema.TagMemberSubjectTypeNode,
+			SubjectID:   _node.ID,
+			TenantID:    _node.TenantID,
+			NetworkID:   _node.NetworkID,
+		}).DeleteBySubject(ctx)
+		if err != nil {
+			// the node is gone, so carry on with the rest of the cleanup.
+			slog.Error("failed to delete node tag members", "node", _node.ID, "error", err)
+		}
 	}
 
 	err = _node.DeleteViolations(ctx)
@@ -494,8 +521,9 @@ func getAllNodes(ctx context.Context, withViolations bool) ([]models.Node, error
 		return nil, err
 	}
 
+	withTags := WithTagMembers(ctx, schema.TagMemberSubjectTypeNode, "")
 	for i := range _nodes {
-		node := ConvertSchemaNodeToModelsNodeWithContext(ctx, &_nodes[i], SkipViolations())
+		node := ConvertSchemaNodeToModelsNodeWithContext(ctx, &_nodes[i], SkipViolations(), withTags)
 		ensureNodeMutex(node)
 		nodes = append(nodes, *node)
 	}
@@ -643,8 +671,9 @@ func GetNodesByIDs(ctx context.Context, ids []string) (map[string]models.Node, e
 		return nil, err
 	}
 	modelsNodes := make([]models.Node, len(_nodes))
+	withTags := WithTagMembers(ctx, schema.TagMemberSubjectTypeNode, "")
 	for i := range _nodes {
-		n := ConvertSchemaNodeToModelsNodeWithContext(ctx, &_nodes[i], SkipViolations())
+		n := ConvertSchemaNodeToModelsNodeWithContext(ctx, &_nodes[i], SkipViolations(), withTags)
 		ensureNodeMutex(n)
 		modelsNodes[i] = *n
 	}
@@ -706,8 +735,9 @@ func DeleteExpiredNodes(ctx context.Context) {
 				slog.Error("failed to retrieve all nodes", "error", err.Error())
 				return
 			}
+			withTags := WithTagMembers(db.WithContext(ctx), schema.TagMemberSubjectTypeNode, "")
 			for _, node := range nodes {
-				node := ConvertSchemaNodeToModelsNode(&node)
+				node := ConvertSchemaNodeToModelsNode(&node, withTags)
 				if !node.ExpirationDateTime.IsZero() && time.Now().After(node.ExpirationDateTime) {
 					DeleteNodesCh <- node
 					slog.Info("deleting expired node", "nodeid", node.ID)
@@ -810,6 +840,8 @@ func ConvertSchemaNodeToApiNode(_node *schema.Node) *models.ApiNode {
 
 type nodeConvertOpts struct {
 	skipViolations bool
+	tagMembers     map[string][]string
+	tagNames       map[string]string
 }
 
 // NodeConvertOption customizes schema→models conversion.
@@ -820,6 +852,49 @@ type NodeConvertOption func(*nodeConvertOpts)
 // violation details come from the dedicated violations API or single-node get.
 func SkipViolations() NodeConvertOption {
 	return func(o *nodeConvertOpts) { o.skipViolations = true }
+}
+
+// WithTagMembers loads the tags of the subjects of the type in the network,
+// or in the tenant if networkID is empty, for converting them. If loading
+// fails, the tags are queried per subject.
+func WithTagMembers(ctx context.Context, subjectType schema.TagMemberSubjectType, networkID string, subjectIDs ...string) NodeConvertOption {
+	tagMembers, err := ListTagMembers(ctx, subjectType, networkID, subjectIDs...)
+	if err != nil {
+		slog.Error("failed to list tag members", "subject_type", subjectType, "network", networkID, "error", err)
+		return func(o *nodeConvertOpts) {}
+	}
+	names, err := ListTagNames(ctx, networkID)
+	if err != nil {
+		slog.Error("failed to list tags", "network", networkID, "error", err)
+		return func(o *nodeConvertOpts) {}
+	}
+	return func(o *nodeConvertOpts) {
+		o.tagMembers = tagMembers
+		o.tagNames = names
+	}
+}
+
+// tagsOf returns the tags of the subject, from the tags loaded with
+// WithTagMembers, if any, else queried.
+func (o *nodeConvertOpts) tagsOf(ctx context.Context, network *schema.Network, subjectType schema.TagMemberSubjectType, subjectID string) map[models.TagID]struct{} {
+	tagMembers, tagNames := o.tagMembers, o.tagNames
+	if tagMembers == nil {
+		var err error
+		tagMembers, err = ListTagMembers(ctx, subjectType, network.ID, subjectID)
+		if err != nil {
+			slog.Error("failed to list tag members", "subject_type", subjectType, "subject", subjectID, "error", err)
+			return map[models.TagID]struct{}{}
+		}
+		if len(tagMembers[subjectID]) == 0 {
+			return map[models.TagID]struct{}{}
+		}
+		tagNames, err = ListTagNames(ctx, network.ID)
+		if err != nil {
+			slog.Error("failed to list tags", "network", network.ID, "error", err)
+			return map[models.TagID]struct{}{}
+		}
+	}
+	return TagKeys(network.Name, tagMembers[subjectID], tagNames)
 }
 
 func ConvertSchemaNodeToModelsNode(_node *schema.Node, opts ...NodeConvertOption) *models.Node {
@@ -1068,9 +1143,7 @@ func ConvertSchemaNodeToModelsNodeWithContext(ctx context.Context, _node *schema
 		}
 	}
 
-	for tagID := range _node.Tags {
-		node.Tags[models.TagID(tagID)] = struct{}{}
-	}
+	node.Tags = cfg.tagsOf(ctx, _node.Network, schema.TagMemberSubjectTypeNode, _node.ID)
 
 	return node
 }
@@ -1213,7 +1286,7 @@ func ConvertModelsNodeToSchemaNode(node *models.Node) *schema.Node {
 		UseTcpUplink:                      node.UseTcpUplink,
 		SelectedInternetEgressID:          node.SelectedInternetEgressID,
 		AutoRelayedPeers:                  datatypes.NewJSONType(node.AutoRelayedPeers),
-		Tags:                              tags,
+		Tags:                              tags, // dead write: not persisted, tags are in tag_members.
 		PostureCheckSeverity:              node.PostureCheckViolationSeverityLevel,
 		PostureCheckLastEvaluationCycleID: node.LastEvaluationCycleID,
 		PostureCheckLastEvaluatedAt:       node.LastEvaluatedAt,

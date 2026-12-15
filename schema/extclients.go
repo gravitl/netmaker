@@ -62,7 +62,7 @@ type Extclient struct {
 	// the way a Node would.
 	DeniedACLs           datatypes.JSONType[map[string]struct{}] `json:"deniednodeacls"`
 	RemoteAccessClientID string                                  `json:"remote_access_client_id"`
-	Tags                 datatypes.JSONType[map[TagID]struct{}]  `json:"tags"`
+	Tags                 datatypes.JSONType[map[TagID]struct{}]  `gorm:"-" json:"tags"`
 	OS                   string                                  `json:"os"`
 	OSFamily             string                                  `json:"os_family"`
 	OSVersion            string                                  `json:"os_version"`

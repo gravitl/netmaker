@@ -399,10 +399,26 @@ func listNetworkNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	nodeIDs := make([]string, 0, len(_nodes))
+	for _, _node := range _nodes {
+		nodeIDs = append(nodeIDs, _node.ID)
+	}
+	tagMembers, err := logic.ListTagMembers(r.Context(), schema.TagMemberSubjectTypeNode, network.ID, nodeIDs...)
+	var tagNames map[string]string
+	if err == nil {
+		tagNames, err = logic.ListTagNames(r.Context(), network.ID)
+	}
+	if err != nil {
+		err = fmt.Errorf("failed to fetch nodes in network %s: error fetching tags: %v", networkName, err)
+		logger.Log(0, r.Header.Get("user"), err.Error())
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
+		return
+	}
 	nodes := make([]models.NodeWithHost, 0, len(_nodes))
 	for _, _node := range _nodes {
 		var node models.NodeWithHost
 		node.Fill(&_node)
+		node.SetTags(logic.TagKeys(network.Name, tagMembers[_node.ID], tagNames))
 		nodes = append(nodes, node)
 	}
 
@@ -974,6 +990,9 @@ func updateNode(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// tags are written to tag_members, not to the node.
+	newTags := newNode.Tags
+	newNode.Tags = currentNode.Tags
 	err = logic.UpdateNode(&currentNode, newNode)
 	if err != nil {
 		logger.Log(0, r.Header.Get("user"),
@@ -982,6 +1001,20 @@ func updateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	updated = true
+	for _, address := range replacedAddrs {
+		if err := networkOrch.ReleaseIP(r.Context(), network, address, schema.IPOwnerNode, currentNode.ID.String()); err != nil {
+			slog.Error("failed to release node address", "network", network.Name, "address", address, "error", err)
+		}
+	}
+	if newData.Tags != nil {
+		err = logic.SetTagMembers(r.Context(), network, newTags, schema.TagMemberSubjectTypeNode, newNode.ID.String())
+		if err != nil {
+			logger.Log(0, r.Header.Get("user"),
+				fmt.Sprintf("failed to update node tags [ %s ] info: %v", nodeid, err))
+			logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
+			return
+		}
+	}
 	if resetAutoRelayedPeers && len(newNode.AutoRelayedPeers) > 0 {
 		// the node is becoming an internet gateway, so it can no longer be auto relayed.
 		if _, err := logic.ResetAutoRelayedPeer(r.Context(), newNode); err != nil {
@@ -989,11 +1022,6 @@ func updateNode(w http.ResponseWriter, r *http.Request) {
 				fmt.Sprintf("failed to reset auto relayed peers for node [ %s ]: %v", nodeid, err))
 			logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
 			return
-		}
-	}
-	for _, address := range replacedAddrs {
-		if err := networkOrch.ReleaseIP(r.Context(), network, address, schema.IPOwnerNode, currentNode.ID.String()); err != nil {
-			slog.Error("failed to release node address", "network", network.Name, "address", address, "error", err)
 		}
 	}
 	if relayUpdate {
