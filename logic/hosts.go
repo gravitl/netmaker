@@ -186,6 +186,7 @@ func CreateHost(ctx context.Context, h *schema.Host) error {
 		h.DNS = "no"
 	}
 	h.ManageSSH = GetServerSettings(ctx).ManageSSH
+	EnforceUserDeviceManageSSHOff(h)
 
 	checkForZombieHosts(ctx, h)
 	return h.Upsert(ctx)
@@ -249,6 +250,8 @@ func UpdateHost(ctx context.Context, newHost, currentHost *schema.Host) {
 		newHost.IsStaticPort = true
 		newHost.IsStatic = true
 	}
+	// User devices never get embedded SSH, even if the API/request asks for it.
+	EnforceUserDeviceManageSSHOff(newHost)
 }
 
 // UpdateHostFromClient - used for updating host on server with update recieved from client

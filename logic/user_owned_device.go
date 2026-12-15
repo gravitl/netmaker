@@ -24,6 +24,14 @@ func IsUserOwnedHost(h *schema.Host) bool {
 	return h != nil && h.OwnerUsername != ""
 }
 
+// EnforceUserDeviceManageSSHOff keeps ManageSSH off for user-registered devices.
+// Embedded SSH is only for headless/server hosts, never desktop/user devices.
+func EnforceUserDeviceManageSSHOff(h *schema.Host) {
+	if IsUserOwnedHost(h) {
+		h.ManageSSH = false
+	}
+}
+
 // ListPostureViolatedUserOwnedDevices returns host-backed user devices on the
 // network that have a non-unknown posture severity (for Non-compliant Users).
 func ListPostureViolatedUserOwnedDevices(ctx context.Context, networkName string) ([]models.Node, error) {

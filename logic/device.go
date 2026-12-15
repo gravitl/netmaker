@@ -61,6 +61,7 @@ func RebindDeviceHostToTenant(ctx context.Context, host *schema.Host, newOwner, 
 	}
 	host.TenantID = newTenantID
 	host.OwnerUsername = newOwner
+	host.ManageSSH = false
 	if err := host.Upsert(ctx); err != nil {
 		return err
 	}
@@ -91,6 +92,7 @@ func TransferDeviceHostOwnership(ctx context.Context, host *schema.Host, newOwne
 		return fmt.Errorf("failed to cleanup host for ownership transfer: %w", err)
 	}
 	host.OwnerUsername = newOwner
+	host.ManageSSH = false
 	if err := host.Upsert(ctx); err != nil {
 		return err
 	}
@@ -140,13 +142,17 @@ func EnsureHostOwner(host *schema.Host, username string) {
 	ctx := db.WithContext(context.TODO())
 	res := db.FromContext(ctx).Model(&schema.Host{}).
 		Where("id = ? AND (owner_username = '' OR owner_username IS NULL)", host.ID).
-		Update("owner_username", username)
+		Updates(map[string]interface{}{
+			"owner_username": username,
+			"manage_ssh":     false,
+		})
 	if res.Error != nil {
 		slog.Warn("failed to ensure host owner", "host", host.ID.String(), "error", res.Error)
 		return
 	}
 	if res.RowsAffected > 0 {
 		host.OwnerUsername = username
+		host.ManageSSH = false
 		return
 	}
 	// Ownership was already claimed (or host missing); refresh in-memory state.

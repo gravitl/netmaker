@@ -352,7 +352,8 @@ func reInit(ctx context.Context, curr, new models.ServerSettings, force bool) {
 	// On force FlowLogs enable, enable FlowLogs for all hosts.
 	// On FlowLogs disable, forced or not, disable FlowLogs for all hosts.
 	// On NetclientAutoUpdate disable, forced or not, disable AutoUpdate for all hosts.
-	// On force ManageSSH enable, enable ManageSSH for all hosts.
+	// On force ManageSSH enable, enable ManageSSH for non-user hosts.
+	// User-owned devices never get ManageSSH (embedded SSH is headless-only).
 	// On ManageSSH disable, forced or not, disable ManageSSH for all hosts.
 	if force || !new.EnableFlowLogs || !new.NetclientAutoUpdate || !new.ManageSSH {
 		if curr.NetclientAutoUpdate != new.NetclientAutoUpdate ||
@@ -367,7 +368,11 @@ func reInit(ctx context.Context, curr, new models.ServerSettings, force bool) {
 					host.EnableFlowLogs = new.EnableFlowLogs
 				}
 				if curr.ManageSSH != new.ManageSSH {
-					host.ManageSSH = new.ManageSSH
+					if logic.IsUserOwnedHost(&host) {
+						host.ManageSSH = false
+					} else {
+						host.ManageSSH = new.ManageSSH
+					}
 				}
 				_ = host.Upsert(ctx)
 				_ = mq.HostUpdate(&models.HostUpdate{

@@ -17,6 +17,18 @@ func TestIsUserOwnedHost(t *testing.T) {
 	assert.True(t, IsUserOwnedHost(&schema.Host{Name: "laptop", OwnerUsername: "alice"}))
 }
 
+func TestEnforceUserDeviceManageSSHOff(t *testing.T) {
+	EnforceUserDeviceManageSSHOff(nil)
+
+	server := &schema.Host{Name: "server", ManageSSH: true}
+	EnforceUserDeviceManageSSHOff(server)
+	assert.True(t, server.ManageSSH)
+
+	device := &schema.Host{Name: "laptop", OwnerUsername: "alice", ManageSSH: true}
+	EnforceUserDeviceManageSSHOff(device)
+	assert.False(t, device.ManageSSH)
+}
+
 func TestUserDevicesAreNotPeers(t *testing.T) {
 	alice := &schema.Host{ID: uuid.New(), OwnerUsername: "alice"}
 	bob := &schema.Host{ID: uuid.New(), OwnerUsername: "bob"}
