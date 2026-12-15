@@ -19,7 +19,7 @@ const (
 	ZOMBIE_TIMEOUT = 6
 	// ZOMBIE_DELETE_TIME - timeout in minutes for zombie node deletion
 	ZOMBIE_DELETE_TIME = 10
-	// ZOMBIE_TENANT_CHECK_INTERVAL - interval in hours for picking up new tenants
+	// ZOMBIE_TENANT_CHECK_INTERVAL - interval in hours for picking up new and deleted tenants
 	ZOMBIE_TENANT_CHECK_INTERVAL = 1
 )
 
@@ -55,38 +55,49 @@ func CheckZombies(ctx context.Context, _node *schema.Node) {
 	}
 }
 
-// ManageZombies - starts a zombie-management worker for each tenant, and checks every hour
-// for tenants that do not have one yet.
+// ManageZombies - runs a zombie-management worker for each tenant. Every hour it starts
+// workers for new tenants and stops those of deleted ones.
 func ManageZombies(ctx context.Context) {
 	logger.Log(2, "Zombie management started")
-	// tenants that already have a worker
-	started := make(map[string]struct{})
-	startNewTenants := func() {
+	// tenant ID -> cancel func of that tenant's worker
+	workers := make(map[string]context.CancelFunc)
+	syncWorkers := func() {
 		tenants, err := (&schema.Tenant{}).List(db.WithContext(ctx))
 		if err != nil {
 			logger.Log(1, "failed to list tenants for zombie management", err.Error())
 			return
 		}
+		current := make(map[string]struct{}, len(tenants))
 		for _, tenant := range tenants {
-			if _, ok := started[tenant.ID]; ok {
+			current[tenant.ID] = struct{}{}
+			if _, ok := workers[tenant.ID]; ok {
 				continue
 			}
-			started[tenant.ID] = struct{}{}
-			tenantCtx := scope.WithContext(db.WithContext(ctx), scope.TenantScope, tenant.ID)
-			go manageTenantZombies(tenantCtx)
+			workerCtx, cancel := context.WithCancel(db.WithContext(ctx))
+			workers[tenant.ID] = cancel
+			go manageTenantZombies(scope.WithContext(workerCtx, scope.TenantScope, tenant.ID))
+		}
+		for tenantID, cancel := range workers {
+			if _, ok := current[tenantID]; !ok {
+				logger.Log(1, "stopping zombie management for deleted tenant", tenantID)
+				cancel()
+				delete(workers, tenantID)
+				zombieChans.Delete(tenantID)
+			}
 		}
 	}
 
-	startNewTenants()
+	syncWorkers()
 	ticker := time.NewTicker(time.Hour * ZOMBIE_TENANT_CHECK_INTERVAL)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			close(DeleteNodesCh)
+			// DeleteNodesCh is left open: other goroutines may still be sending on it,
+			// and a send on a closed channel panics.
 			return
 		case <-ticker.C:
-			startNewTenants()
+			syncWorkers()
 		}
 	}
 }
