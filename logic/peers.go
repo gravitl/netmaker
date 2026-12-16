@@ -180,6 +180,7 @@ func (g *PeerGraph) HostPeerInfo(ctx context.Context, host *schema.Host) (models
 					Network:    peer.Network,
 					ListenPort: peerHost.ListenPort,
 					UserName:   peerHost.OwnerUsername,
+					EnablePQC:  peerHost.EnablePQC,
 				}
 			}
 		}
@@ -631,6 +632,7 @@ func (g *PeerGraph) PeerUpdateForHost(ctx context.Context, network string, host 
 					UserName:                peerHost.OwnerUsername,
 					TcpProxyEndpoint:        tcpProxyEndpointForPeer(&peer, peerHost, host),
 					TcpProxyCertFingerprint: tcpProxyCertFingerprintForPeer(&peer, peerHost),
+					EnablePQC:               peerHost.EnablePQC,
 				}
 				if prev, ok := hostPeerUpdate.PeerIDs[peerHost.PublicKey.String()]; ok && ida.TcpProxyEndpoint == "" && prev.TcpProxyEndpoint != "" {
 					ida.TcpProxyEndpoint = prev.TcpProxyEndpoint
@@ -913,6 +915,7 @@ func buildHostNetworkInfo(peerHost *schema.Host, peer *models.Node, prev *models
 		ListenPort:   peerHost.ListenPort,
 		IsStaticPort: peerHost.IsStaticPort,
 		IsStatic:     peerHost.IsStatic,
+		EnablePQC:    peerHost.EnablePQC,
 	}
 	if peer.IsGw && peerHost.TcpProxyEnabled {
 		info.TcpProxyEnabled = true
