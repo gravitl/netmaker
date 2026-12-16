@@ -1856,16 +1856,6 @@ func updateUser(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-
-		if !ismaster && selfUpdate && servercfg.IsPro && caller.PlatformRoleID != schema.OrgOwner {
-			// users cannot update their own groups; org-owner is exempt
-			if len(user.UserGroups.Data()) != len(userchange.UserGroups.Data()) || !reflect.DeepEqual(user.UserGroups.Data(), userchange.UserGroups.Data()) {
-				err = errors.New("user cannot self update their groups")
-				slog.Error("failed to update user", "caller", caller.Username, "attempted to update user", username, "error", err)
-				logic.ReturnErrorResponse(w, r, logic.FormatError(err, "forbidden"))
-				return
-			}
-		}
 	case scope.TenantScope:
 		if !ismaster && !selfUpdate {
 			if caller.PlatformRoleID == schema.AdminRole && user.PlatformRoleID == schema.SuperAdminRole {
