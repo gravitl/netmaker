@@ -279,7 +279,7 @@ func getEgressAcls(w http.ResponseWriter, r *http.Request) {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "badrequest"))
 		return
 	}
-	if err := logic.EnforceAPIKeyNetworkIfPresent(r.Context(), e.Network, schema.APIKeyPermissionRead); err != nil {
+	if err := logic.EnforceRequestNetworkInTenant(r, e.TenantID, e.Network); err != nil {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Forbidden))
 		return
 	}
@@ -313,7 +313,7 @@ func createAcl(w http.ResponseWriter, r *http.Request) {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "badrequest"))
 		return
 	}
-	if err := logic.EnforceAPIKeyNetworkIfPresent(r.Context(), string(req.NetworkID), schema.APIKeyPermissionModify); err != nil {
+	if err := logic.EnforceRequestNetwork(r, req.NetworkID.String()); err != nil {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Forbidden))
 		return
 	}
@@ -411,7 +411,7 @@ func updateAcl(w http.ResponseWriter, r *http.Request) {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "badrequest"))
 		return
 	}
-	if err := logic.EnforceAPIKeyNetworkIfPresent(r.Context(), string(acl.NetworkID), schema.APIKeyPermissionModify); err != nil {
+	if err := logic.EnforceRequestNetwork(r, acl.NetworkID.String()); err != nil {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Forbidden))
 		return
 	}
@@ -512,7 +512,7 @@ func deleteAcl(w http.ResponseWriter, r *http.Request) {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "badrequest"))
 		return
 	}
-	if err := logic.EnforceAPIKeyNetworkIfPresent(r.Context(), string(acl.NetworkID), schema.APIKeyPermissionModify); err != nil {
+	if err := logic.EnforceRequestNetwork(r, acl.NetworkID.String()); err != nil {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Forbidden))
 		return
 	}

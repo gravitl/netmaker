@@ -68,6 +68,10 @@ func createPostureCheck(w http.ResponseWriter, r *http.Request) {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "badrequest"))
 		return
 	}
+	if err := logic.EnforceRequestNetwork(r, req.NetworkID.String()); err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Forbidden))
+		return
+	}
 	if err := proLogic.ValidatePostureCheck(r.Context(), &req); err != nil {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "badrequest"))
 		return
@@ -157,6 +161,10 @@ func listPostureChecks(w http.ResponseWriter, r *http.Request) {
 			)
 			return
 		}
+		if err := logic.EnforceRequestNetworkInTenant(r, pc.TenantID, pc.NetworkID.String()); err != nil {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Forbidden))
+			return
+		}
 		proLogic.PopulatePostureCheckGroupNames(r.Context(), []schema.PostureCheck{pc})
 		logic.ReturnSuccessResponseWithJson(w, r, pc, "fetched posture check")
 		return
@@ -206,6 +214,11 @@ func updatePostureCheck(w http.ResponseWriter, r *http.Request) {
 	err = pc.Get(r.Context())
 	if err != nil {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "badrequest"))
+		return
+	}
+
+	if err := logic.EnforceRequestNetworkInTenant(r, pc.TenantID, pc.NetworkID.String()); err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Forbidden))
 		return
 	}
 
@@ -290,6 +303,10 @@ func deletePostureCheck(w http.ResponseWriter, r *http.Request) {
 	err := pc.Get(r.Context())
 	if err != nil {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.BadReq))
+		return
+	}
+	if err := logic.EnforceRequestNetworkInTenant(r, pc.TenantID, pc.NetworkID.String()); err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Forbidden))
 		return
 	}
 	err = pc.Delete(r.Context())
