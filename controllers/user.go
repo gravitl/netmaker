@@ -973,6 +973,12 @@ func updateUserAccountStatus(w http.ResponseWriter, r *http.Request, disableAcco
 				logic.ReturnErrorResponse(w, r, logic.FormatError(err, "forbidden"))
 				return
 			}
+		default:
+			if _caller.PlatformRoleID != schema.SuperAdminRole && _caller.PlatformRoleID != schema.AdminRole {
+				err = fmt.Errorf("%s cannot %s user with role %s", _caller.PlatformRoleID, action, _user.PlatformRoleID)
+				logic.ReturnErrorResponse(w, r, logic.FormatError(err, "forbidden"))
+				return
+			}
 		}
 	}
 
