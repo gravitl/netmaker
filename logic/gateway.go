@@ -17,6 +17,7 @@ import (
 	"github.com/gravitl/netmaker/schema"
 	"github.com/gravitl/netmaker/scope"
 	"golang.org/x/exp/slog"
+	"gorm.io/gorm"
 )
 
 var (
@@ -195,11 +196,21 @@ func DeleteIngressGateway(ctx context.Context, nodeid string) (models.Node, []mo
 	logger.Log(3, "deleting ingress gateway")
 	node.LastModified = time.Now().UTC()
 	node.IsIngressGateway = false
-	delete(node.Tags, models.TagID(fmt.Sprintf("%s.%s", node.Network, models.GwTagName)))
 	node.IngressGatewayRange = ""
 	node.Metadata = ""
 	err = UpsertNode(&node)
 	if err != nil {
+		return models.Node{}, removedClients, err
+	}
+	// removed on CE as well, so that membership is correct if the network still
+	// has the gateways tag from a Pro install.
+	network := &schema.Network{Name: node.Network}
+	if err = network.Get(ctx); err != nil {
+		return models.Node{}, removedClients, err
+	}
+	gwTag := models.TagID(fmt.Sprintf("%s.%s", node.Network, models.GwTagName))
+	err = RemoveTagMember(ctx, network, gwTag, schema.TagMemberSubjectTypeNode, node.ID.String())
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return models.Node{}, removedClients, err
 	}
 	err = SetNetworkNodesLastModified(ctx, node.Network)
@@ -262,6 +273,9 @@ func ValidateInetGwReq(ctx context.Context, node *schema.Node, req models.InetNo
 		clientNode, err := GetNodeByID(clientNodeID)
 		if err != nil {
 			return err
+		}
+		if node.Network == nil || clientNode.Network != node.Network.Name {
+			return fmt.Errorf("node %s does not belong to the internet gateway's network", clientNodeID)
 		}
 		if clientNode.IsAutoRelay {
 			return errors.New("failover node cannot be set to use internet gateway")

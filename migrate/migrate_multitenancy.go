@@ -62,7 +62,7 @@ func tenantScopedModels() []any {
 		&schema.JITGrant{}, &schema.JITRequest{},
 		&schema.MetricsRecord{}, &schema.Network{}, &schema.Node{}, &schema.PendingHost{},
 		&schema.PostureCheck{}, &schema.PostureCheckViolation{},
-		&schema.Tag{}, &schema.UserAccessToken{}, &schema.UserGroup{},
+		&schema.Tag{}, &schema.TagMember{}, &schema.UserAccessToken{}, &schema.UserGroup{},
 	}
 }
 

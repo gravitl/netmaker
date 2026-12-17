@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gravitl/netmaker/db"
+	dbtypes "github.com/gravitl/netmaker/db/types"
 	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/logic"
 	"github.com/gravitl/netmaker/models"
@@ -269,13 +270,6 @@ func updateNodes(ctx context.Context) {
 			}
 		}
 	}
-	extclients, _ := logic.GetAllExtClients(ctx)
-	for _, extclient := range extclients {
-		if extclient.Tags == nil {
-			extclient.Tags = make(map[models.TagID]struct{})
-			logic.SaveExtClient(ctx, &extclient)
-		}
-	}
 }
 
 func updateNewAcls(ctx context.Context) {
@@ -299,7 +293,7 @@ func updateNewAcls(ctx context.Context) {
 				if err == nil {
 					var newAclSrc []models.AclPolicyTag
 					for _, src := range adminAcl.Src {
-						if src.ID == models.UserGroupAclID && src.Value == group.Slug.String() {
+						if src.ID == schema.UserGroupAclID && src.Value == group.Slug.String() {
 							createSeparateACL = true
 							enableSeparateACL = adminAcl.Enabled
 						} else {
@@ -315,7 +309,7 @@ func updateNewAcls(ctx context.Context) {
 				if err == nil {
 					var newAclSrc []models.AclPolicyTag
 					for _, src := range userAcl.Src {
-						if src.ID == models.UserGroupAclID && src.Value == group.Slug.String() {
+						if src.ID == schema.UserGroupAclID && src.Value == group.Slug.String() {
 							if !createSeparateACL {
 								// if group src not found in adminACL, then create.
 								createSeparateACL = true
@@ -343,20 +337,20 @@ func updateNewAcls(ctx context.Context) {
 					Default:     true,
 					ServiceType: models.Any,
 					NetworkID:   schema.NetworkID(network.Name),
-					Proto:       models.ALL,
-					RuleType:    models.UserPolicy,
+					Proto:       schema.ALL,
+					RuleType:    schema.UserPolicy,
 					Src: []models.AclPolicyTag{
 						{
-							ID:    models.UserGroupAclID,
+							ID:    schema.UserGroupAclID,
 							Value: group.Slug.String(),
 						},
 					},
 					Dst: []models.AclPolicyTag{
 						{
-							ID:    models.NodeTagID,
+							ID:    schema.NodeTagID,
 							Value: fmt.Sprintf("%s.%s", schema.NetworkID(network.Name), models.GwTagName),
 						}},
-					AllowedDirection: models.TrafficDirectionUni,
+					AllowedDirection: schema.TrafficDirectionUni,
 					Enabled:          true,
 					CreatedBy:        "auto",
 					CreatedAt:        time.Now().UTC(),
@@ -438,21 +432,48 @@ func createDefaultTagsAndPolicies(ctx context.Context) {
 	}
 
 	for _, network := range networks {
+		// the gateways tag only exists on Pro. If it is created now, the
+		// network's existing gateways are added to it, once. After that its
+		// members are left to the user.
+		gwTagExisted := (&schema.Tag{NetworkID: network.ID, Name: models.GwTagName}).Get(ctx) == nil
 		logic.CreateDefaultTags(ctx, schema.NetworkID(network.Name))
 		logic.CreateDefaultAclNetworkPolicies(ctx, schema.NetworkID(network.Name))
 		// delete old remote access gws policy
 		_ = logic.DeleteAcl(ctx, models.Acl{ID: fmt.Sprintf("%s.%s", network.Name, "all-remote-access-gws")})
+
+		if !gwTagExisted {
+			addGatewaysTagMembers(ctx, &network)
+		}
 	}
 
 	logic.MigrateAclPolicies(ctx)
-	if !servercfg.IsPro {
-		nodes, _ := logic.GetAllNodes(ctx)
-		for _, node := range nodes {
-			if node.IsGw {
-				node.Tags = make(map[models.TagID]struct{})
-				node.Tags[models.TagID(fmt.Sprintf("%s.%s", node.Network, models.GwTagName))] = struct{}{}
-				logic.UpsertNode(&node)
-			}
+}
+
+func addGatewaysTagMembers(ctx context.Context, network *schema.Network) {
+	gwTag := &schema.Tag{NetworkID: network.ID, Name: models.GwTagName}
+	if err := gwTag.Get(ctx); err != nil {
+		slog.Error("failed to get gateways tag", "network", network.Name, "error", err)
+		return
+	}
+
+	nodes, err := (&schema.Node{}).ListAll(ctx, dbtypes.WithFilter("network_id", network.ID))
+	if err != nil {
+		slog.Error("failed to list network nodes", "network", network.Name, "error", err)
+		return
+	}
+	for _, node := range nodes {
+		if !node.IsGateway {
+			continue
+		}
+		err := (&schema.TagMember{
+			TagID:       gwTag.ID,
+			SubjectType: schema.TagMemberSubjectTypeNode,
+			SubjectID:   node.ID,
+			TenantID:    gwTag.TenantID,
+			NetworkID:   gwTag.NetworkID,
+		}).Create(ctx)
+		if err != nil {
+			slog.Error("failed to add gateway to gateways tag", "network", network.Name, "node", node.ID, "error", err)
 		}
 	}
 }
@@ -596,7 +617,7 @@ func cleanupDeletedUserGroupRefs(ctx context.Context) {
 	for _, acl := range logic.ListAcls(ctx) {
 		var newSrc []models.AclPolicyTag
 		for _, src := range acl.Src {
-			if src.ID == models.UserGroupAclID {
+			if src.ID == schema.UserGroupAclID {
 				if group, ok := existingGroups[schema.UserGroupID(src.Value)]; ok {
 					var hasAccess bool
 					if _, ok := group.NetworkRoles.Data()[schema.AllNetworks]; ok {
@@ -611,7 +632,7 @@ func cleanupDeletedUserGroupRefs(ctx context.Context) {
 						newSrc = append(newSrc, src)
 					}
 				}
-			} else if src.ID == models.UserAclID && src.Value != "*" {
+			} else if src.ID == schema.UserAclID && src.Value != "*" {
 				if _, ok := existingUsers[src.Value]; ok {
 					newSrc = append(newSrc, src)
 				}

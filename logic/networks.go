@@ -48,6 +48,7 @@ func DeleteNetwork(ctx context.Context, network string, force bool, done chan st
 		}
 
 		_ = DeleteNetworkDNS(ctx, _network.ID)
+		_ = (&schema.TagMember{NetworkID: _network.ID}).DeleteByNetwork(ctx)
 	}(scope.WithContext(db.WithContext(context.Background()), scope.Level(ctx), scope.ID(ctx)))
 
 	nodeCount, err := GetNetworkNonServerNodeCount(ctx, network)

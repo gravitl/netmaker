@@ -272,6 +272,17 @@ func (h *Host) ListOwnerUsernames(ctx context.Context) ([]string, error) {
 	return usernames, err
 }
 
+func (h *Host) ListDistinct(ctx context.Context, field string) ([]string, error) {
+	query := db.FromContext(ctx).Model(&Host{}).
+		Where(fmt.Sprintf("%s.%s <> ''", hostsTable, field))
+	if tenantID := scope.ID(ctx); tenantID != "" {
+		query = dbtypes.WithFilter(fmt.Sprintf("%s.tenant_id", hostsTable), tenantID)(query)
+	}
+	var values []string
+	err := query.Distinct(field).Order(field).Pluck(field, &values).Error
+	return values, err
+}
+
 func (h *Host) Upsert(ctx context.Context) error {
 	return db.FromContext(ctx).Save(h).Error
 }
