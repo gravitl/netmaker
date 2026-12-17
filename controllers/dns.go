@@ -677,7 +677,7 @@ func listDNSPaginated(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, node := range nodes {
-			entry := models.DNSEntry{Type: models.DNSEntryType_Node, Name: node.Host.Name + "." + network.Name + domain, Network: network.Name}
+			entry := models.DNSEntry{Type: schema.DNSEntryType_Node, Name: node.Host.Name + "." + network.Name + domain, Network: network.Name}
 			// node addresses are stored as CIDRs.
 			entry.Address, _, _ = strings.Cut(node.Address, "/")
 			entry.Address6, _, _ = strings.Cut(node.Address6, "/")
