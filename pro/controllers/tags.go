@@ -13,7 +13,6 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/gravitl/netmaker/db"
-	"github.com/gravitl/netmaker/db/expr"
 	dbtypes "github.com/gravitl/netmaker/db/types"
 	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/logic"
@@ -25,7 +24,6 @@ import (
 	"github.com/gravitl/netmaker/scope"
 	"golang.org/x/exp/slog"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 func TagHandlers(r *mux.Router) {
@@ -123,48 +121,86 @@ func listTagsPaginated(w http.ResponseWriter, r *http.Request) {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
 		return
 	}
-	// TODO: move to tag_members on NM-400-ph1-tags merge.
-	// Load only the nodes and ext clients that carry one of this page's tags.
-	tagsNodeMap := make(map[models.TagID][]models.Node, len(_tags))
+	// Load only the nodes and ext clients that are members of this page's tags.
+	tagsNodeMap := make(map[string][]models.Node, len(_tags))
 	if len(_tags) > 0 {
-		hasPageTag := func(col string) dbtypes.Option {
-			exprs := make([]clause.Expression, 0, len(_tags))
-			for _, t := range _tags {
-				exprs = append(exprs, expr.WhereHasKey(col, netID+"."+t.Name))
-			}
-			return func(db *gorm.DB) *gorm.DB { return db.Where(clause.Or(exprs...)) }
+		tagIDs := make([]interface{}, 0, len(_tags))
+		for _, t := range _tags {
+			tagIDs = append(tagIDs, t.ID)
 		}
-		_nodes, err := (&schema.Node{}).ListAll(r.Context(),
-			dbtypes.WithPreloads("Host"),
+		members, err := (&schema.TagMember{}).ListAll(r.Context(),
 			dbtypes.WithFilter("network_id", network.ID),
-			hasPageTag("nodes_v1.tags"),
+			dbtypes.WithFilter("tag_id", tagIDs...),
 		)
 		if err != nil {
 			logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
 			return
 		}
-		for i := range _nodes {
-			_nodes[i].Network = network
-			node := logic.ConvertSchemaNodeToModelsNodeWithContext(r.Context(), &_nodes[i], logic.SkipViolations())
-			if node == nil {
-				continue
-			}
-			for tagID := range node.Tags {
-				tagsNodeMap[tagID] = append(tagsNodeMap[tagID], *node)
+		var nodeIDs, extclientIDs []string
+		for _, member := range members {
+			switch member.SubjectType {
+			case schema.TagMemberSubjectTypeNode:
+				nodeIDs = append(nodeIDs, member.SubjectID)
+			case schema.TagMemberSubjectTypeExtclient:
+				extclientIDs = append(extclientIDs, member.SubjectID)
 			}
 		}
-		_extclients, err := (&schema.Extclient{NetworkID: network.ID}).ListByNetwork(r.Context(),
-			dbtypes.WithFilter("extclients_v1.remote_access_client_id", ""),
-			hasPageTag("extclients_v1.tags"),
-		)
-		if err != nil {
-			logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
-			return
+		nodes := make(map[string]models.Node, len(nodeIDs))
+		if len(nodeIDs) > 0 {
+			ids := make([]interface{}, 0, len(nodeIDs))
+			for _, id := range nodeIDs {
+				ids = append(ids, id)
+			}
+			_nodes, err := (&schema.Node{}).ListAll(r.Context(),
+				dbtypes.WithPreloads("Host"),
+				dbtypes.WithFilter("network_id", network.ID),
+				dbtypes.WithFilter("nodes_v1.id", ids...),
+			)
+			if err != nil {
+				logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
+				return
+			}
+			withTags := logic.WithTagMembers(r.Context(), schema.TagMemberSubjectTypeNode, network.ID, nodeIDs...)
+			for i := range _nodes {
+				_nodes[i].Network = network
+				node := logic.ConvertSchemaNodeToModelsNodeWithContext(r.Context(), &_nodes[i], logic.SkipViolations(), withTags)
+				if node == nil {
+					continue
+				}
+				nodes[_nodes[i].ID] = *node
+			}
 		}
-		for i := range _extclients {
-			extclient := logic.ConvertSchemaExtclientToModelsExtClientWithContext(r.Context(), &_extclients[i], logic.SkipViolations())
-			for tagID := range extclient.Tags {
-				tagsNodeMap[tagID] = append(tagsNodeMap[tagID], models.ConvertToStaticNode(*extclient))
+		extclients := make(map[string]models.Node, len(extclientIDs))
+		if len(extclientIDs) > 0 {
+			ids := make([]interface{}, 0, len(extclientIDs))
+			for _, id := range extclientIDs {
+				ids = append(ids, id)
+			}
+			_extclients, err := (&schema.Extclient{NetworkID: network.ID}).ListByNetwork(r.Context(),
+				dbtypes.WithFilter("extclients_v1.remote_access_client_id", ""),
+				dbtypes.WithFilter("extclients_v1.id", ids...),
+			)
+			if err != nil {
+				logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
+				return
+			}
+			withTags := logic.WithTagMembers(r.Context(), schema.TagMemberSubjectTypeExtclient, network.ID, extclientIDs...)
+			for i := range _extclients {
+				extclient := logic.ConvertSchemaExtclientToModelsExtClientWithContext(r.Context(), &_extclients[i], logic.SkipViolations(), withTags)
+				extclients[_extclients[i].ID] = models.ConvertToStaticNode(*extclient)
+			}
+		}
+		for _, member := range members {
+			var node models.Node
+			var ok bool
+			switch member.SubjectType {
+			case schema.TagMemberSubjectTypeNode:
+				node, ok = nodes[member.SubjectID]
+			case schema.TagMemberSubjectTypeExtclient:
+				node, ok = extclients[member.SubjectID]
+			}
+			if ok {
+				tagsNodeMap[member.TagID] = append(tagsNodeMap[member.TagID], node)
 			}
 		}
 	}
@@ -172,7 +208,7 @@ func listTagsPaginated(w http.ResponseWriter, r *http.Request) {
 	for i := range _tags {
 		_tags[i].Network = network
 		tag := proLogic.ConvertSchemaTagToModelsTag(&_tags[i])
-		tags = append(tags, models.TagListResp{Tag: tag, UsedByCnt: len(tagsNodeMap[tag.ID]), TaggedNodes: logic.GetAllNodesAPI(tagsNodeMap[tag.ID])})
+		tags = append(tags, models.TagListResp{Tag: tag, UsedByCnt: len(tagsNodeMap[_tags[i].ID]), TaggedNodes: logic.GetAllNodesAPI(tagsNodeMap[_tags[i].ID])})
 	}
 	logic.ReturnSuccessResponseWithJson(w, r, models.PaginatedResponse{Data: tags, Page: page, PerPage: perPage, Total: total, TotalPages: max(1, (total+perPage-1)/perPage)}, "fetched tags in the network "+netID)
 }
