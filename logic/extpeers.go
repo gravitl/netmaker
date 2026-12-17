@@ -364,6 +364,9 @@ func UpdateExtClient(old *models.ExtClient, update *models.CustomExtClient) mode
 	if update.ClientVersion != "" {
 		new.ClientVersion = update.ClientVersion
 	}
+	if update.EnableStaticPQC != nil {
+		new.EnableStaticPQC = *update.EnableStaticPQC
+	}
 	return new
 }
 
@@ -512,6 +515,9 @@ func GetExtPeers(ctx context.Context, g *PeerGraph, node, peer *models.Node, add
 			PublicKey:         pubkey,
 			ReplaceAllowedIPs: true,
 			AllowedIPs:        allowedips,
+			// ExtClient PSK ownership is STATIC or NONE. Always set a non-nil
+			// key: real PSK when enabled, zero key to clear when disabled.
+			PresharedKey: ExtClientStaticPSKKey(ctx, &extPeer),
 		}
 		peers = append(peers, peer)
 		peerInfo := models.IDandAddr{
@@ -802,6 +808,10 @@ func ConvertSchemaExtclientToModelsExtClientWithContext(ctx context.Context, _ex
 		ClientID:                          _extclient.Name,
 		PrivateKey:                        _extclient.PrivateKey,
 		PublicKey:                         _extclient.PublicKey,
+		EnableStaticPQC:                   _extclient.EnableStaticPQC,
+		StaticPSKEnc:                      _extclient.StaticPSKEnc,
+		StaticPSKVersion:                  _extclient.StaticPSKVersion,
+		StaticPSKUpdatedAt:                _extclient.StaticPSKUpdatedAt,
 		Network:                           _extclient.Network.Name,
 		DNS:                               _extclient.DNS,
 		Address:                           _extclient.Address,
@@ -862,6 +872,10 @@ func ConvertModelsExtClientToSchemaExtclient(extclient *models.ExtClient) (*sche
 		Name:                              extclient.ClientID,
 		PrivateKey:                        extclient.PrivateKey,
 		PublicKey:                         extclient.PublicKey,
+		EnableStaticPQC:                   extclient.EnableStaticPQC,
+		StaticPSKEnc:                      extclient.StaticPSKEnc,
+		StaticPSKVersion:                  extclient.StaticPSKVersion,
+		StaticPSKUpdatedAt:                extclient.StaticPSKUpdatedAt,
 		DNS:                               extclient.DNS,
 		Address:                           extclient.Address,
 		Address6:                          extclient.Address6,

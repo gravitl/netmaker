@@ -38,6 +38,8 @@ type TenantSettings struct {
 	ManageSSH                   bool     `json:"manage_ssh"`
 	EnablePQC                   bool     `json:"enable_pqc"`
 	PqcRotationInterval         string   `json:"pqc_rotation_interval"`
+	// EnableStaticExtClientPQC gates opt-in STATIC PSKs for config/QR ExtClients.
+	EnableStaticExtClientPQC bool `json:"enable_static_extclient_pqc"`
 	DefaultDomain               string   `json:"default_domain"`
 	Stun                        bool     `json:"stun"`
 	StunServers                 string   `json:"stun_servers"`

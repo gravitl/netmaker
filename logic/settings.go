@@ -318,6 +318,7 @@ func GetDefaultTenantSettings() models.ServerSettings {
 		ManageSSH:                   false,
 		EnablePQC:                   false,
 		PqcRotationInterval:         "120s",
+		EnableStaticExtClientPQC:    false,
 		DefaultDomain:               servercfg.GetDefaultDomain(),
 		Stun:                        true,
 		StunServers:                 "stun1.l.google.com:19302,stun2.l.google.com:19302,stun3.l.google.com:19302,stun4.l.google.com:19302",
