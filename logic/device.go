@@ -196,9 +196,6 @@ func VerifyDeviceHostAccess(ctx context.Context, username, hostIDStr string) (*s
 		}
 		return nil, err
 	}
-	if host.OwnerUsername == "" {
-		EnsureHostOwner(host, username)
-	}
 	if host.OwnerUsername != username {
 		return nil, errors.New("host does not belong to user")
 	}
