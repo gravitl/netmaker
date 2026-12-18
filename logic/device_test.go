@@ -104,14 +104,18 @@ func TestVerifyDeviceHostAccess(t *testing.T) {
 		assert.Contains(t, err.Error(), "does not belong")
 	})
 
-	t.Run("claim unowned host", func(t *testing.T) {
+	t.Run("unowned host denied", func(t *testing.T) {
 		unowned := &schema.Host{ID: uuid.New(), Name: "unowned-host"}
 		require.NoError(t, unowned.Create(ctx))
 		t.Cleanup(func() { _ = unowned.Delete(ctx) })
 
-		got, err := VerifyDeviceHostAccess(ctx, owner, unowned.ID.String())
-		require.NoError(t, err)
-		assert.Equal(t, owner, got.OwnerUsername)
+		_, err := VerifyDeviceHostAccess(ctx, owner, unowned.ID.String())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "does not belong")
+
+		reloaded := &schema.Host{ID: unowned.ID}
+		require.NoError(t, reloaded.Get(ctx))
+		assert.Empty(t, reloaded.OwnerUsername)
 	})
 
 	t.Run("invalid host id", func(t *testing.T) {
@@ -119,7 +123,6 @@ func TestVerifyDeviceHostAccess(t *testing.T) {
 		require.Error(t, err)
 	})
 }
-
 
 func TestResolveUserOwnedHostForAPI(t *testing.T) {
 	ctx := scopedTestContext(t)
@@ -178,12 +181,20 @@ func TestRegisterDevice(t *testing.T) {
 	require.NoError(t, otherUser.Create(ctx))
 	t.Cleanup(func() { _ = otherUser.Delete(ctx) })
 
-	dup := &schema.Host{ID: hostID, Name: "device-reg-host", OS: "linux", Version: "dev", TrafficKeyPublic: []byte{1, 2, 3}}
+	wrongPass := &schema.Host{ID: hostID, Name: "device-reg-host", OS: "linux", Version: "dev", HostPass: "wrong-pass", TrafficKeyPublic: []byte{1, 2, 3}}
+	_, err = RegisterDevice(ctx, otherUser, wrongPass)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "error verifying host's identity")
+	got, err := VerifyDeviceHostAccess(ctx, owner, hostID.String())
+	require.NoError(t, err)
+	assert.Equal(t, owner, got.OwnerUsername)
+
+	dup := &schema.Host{ID: hostID, Name: "device-reg-host", OS: "linux", Version: "dev", HostPass: "test-host-pass", TrafficKeyPublic: []byte{1, 2, 3}}
 	resp, err = RegisterDevice(ctx, otherUser, dup)
 	require.NoError(t, err)
 	assert.Equal(t, other, resp.RequestedHost.OwnerUsername)
 
-	got, err := VerifyDeviceHostAccess(ctx, other, hostID.String())
+	got, err = VerifyDeviceHostAccess(ctx, other, hostID.String())
 	require.NoError(t, err)
 	assert.Equal(t, other, got.OwnerUsername)
 
