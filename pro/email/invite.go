@@ -23,7 +23,7 @@ func (UserInvitedMail) GetSubject(info Notification) string {
 // GetBody - gets the body of the email
 func (invite UserInvitedMail) GetBody(info Notification) string {
 	downloadLink := "https://www.netmaker.io/download"
-	supportEmail := "support@netmaker.io"
+	supportEmail := "help@netmaker.io"
 
 	dashboardURL := fmt.Sprintf("https://dashboard.%s", servercfg.GetNmBaseDomain())
 	if servercfg.DeployedByOperator() {
@@ -44,17 +44,18 @@ func (invite UserInvitedMail) GetBody(info Notification) string {
 			WithHtml(fmt.Sprintf("<li>Access the <a href=\"%s\">Netmaker Dashboard</a> - use it to manage your network settings and view network status.</li>", dashboardURL))
 	}
 
-	connectionID := servercfg.GetNetmakerTenantID()
+	content = content.WithHtml("</ol>")
+
 	if !servercfg.DeployedByOperator() {
-		connectionID = fmt.Sprintf("api.%s", servercfg.GetNmBaseDomain())
+		connectionID := fmt.Sprintf("api.%s", servercfg.GetNmBaseDomain())
+		content = content.
+			WithParagraph("Important Information:").
+			WithHtml("<ul>").
+			WithHtml(fmt.Sprintf("<li>When connecting through Netmaker Desktop, please enter your server connection URL: %s.</li>", connectionID)).
+			WithHtml("</ul>")
 	}
 
 	return content.
-		WithHtml("</ol>").
-		WithParagraph("Important Information:").
-		WithHtml("<ul>").
-		WithHtml(fmt.Sprintf("<li>When connecting through Netmaker Desktop, please enter your server connection ID: %s.</li>", connectionID)).
-		WithHtml("</ul>").
 		WithParagraph(fmt.Sprintf("If you have any questions or need assistance, please contact our support team at <a href=\"mailto:%s\">%s</a>.", supportEmail, supportEmail)).
 		WithParagraph("Best Regards,").
 		WithParagraph("The Netmaker Team").
