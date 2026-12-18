@@ -104,14 +104,18 @@ func TestVerifyDeviceHostAccess(t *testing.T) {
 		assert.Contains(t, err.Error(), "does not belong")
 	})
 
-	t.Run("claim unowned host", func(t *testing.T) {
+	t.Run("unowned host denied", func(t *testing.T) {
 		unowned := &schema.Host{ID: uuid.New(), Name: "unowned-host"}
 		require.NoError(t, unowned.Create(ctx))
 		t.Cleanup(func() { _ = unowned.Delete(ctx) })
 
-		got, err := VerifyDeviceHostAccess(ctx, owner, unowned.ID.String())
-		require.NoError(t, err)
-		assert.Equal(t, owner, got.OwnerUsername)
+		_, err := VerifyDeviceHostAccess(ctx, owner, unowned.ID.String())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "does not belong")
+
+		reloaded := &schema.Host{ID: unowned.ID}
+		require.NoError(t, reloaded.Get(ctx))
+		assert.Empty(t, reloaded.OwnerUsername)
 	})
 
 	t.Run("invalid host id", func(t *testing.T) {
@@ -119,7 +123,6 @@ func TestVerifyDeviceHostAccess(t *testing.T) {
 		require.Error(t, err)
 	})
 }
-
 
 func TestResolveUserOwnedHostForAPI(t *testing.T) {
 	ctx := scopedTestContext(t)
