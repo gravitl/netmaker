@@ -1,0 +1,143 @@
+# Explicit rollback of mutable product image tags to a previous
+# immutable server revision. Requires confirmation acknowledgment.
+name: Server Patch Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Product release version (e.g. v1.8.0)'
+        required: true
+        type: string
+      target_revision:
+        description: 'Revision to restore (e.g. r2)'
+        required: true
+        type: string
+      confirmation:
+        description: 'Type I_UNDERSTAND_SECURITY_IMPLICATIONS to proceed'
+        required: true
+        type: string
+
+concurrency:
+  group: server-patch-${{ inputs.version }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Validate inputs
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_REVISION: ${{ inputs.target_revision }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          set -euo pipefail
+          SCRIPT=".github/workflows/scripts/server-patch.sh"
+          chmod +x "${SCRIPT}"
+
+          if [[ "${CONFIRMATION}" != "I_UNDERSTAND_SECURITY_IMPLICATIONS" ]]; then
+            echo "ERROR: confirmation string mismatch; refusing rollback" >&2
+            exit 1
+          fi
+
+          VERSION="$("${SCRIPT}" normalize-version "${INPUT_VERSION}")"
+          REVISION="$("${SCRIPT}" normalize-revision "${INPUT_REVISION}")"
+          REVISION_TAG="${VERSION}-${REVISION}"
+
+          git fetch origin --tags --force
+          if ! git rev-parse --verify "refs/tags/${REVISION_TAG}" >/dev/null 2>&1; then
+            echo "ERROR: git tag ${REVISION_TAG} not found" >&2
+            exit 1
+          fi
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "revision=${REVISION}" >> "$GITHUB_OUTPUT"
+          echo "revision_tag=${REVISION_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login to DockerHub
+        uses: docker/login-action@v4.6.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Resolve revision digests and promote
+        id: promote
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          REVISION_TAG: ${{ steps.meta.outputs.revision_tag }}
+        run: |
+          set -euo pipefail
+          CE_IMAGE="gravitl/netmaker:${REVISION_TAG}"
+          EE_IMAGE="gravitl/netmaker:${REVISION_TAG}-ee"
+
+          CE_DIGEST="$(docker buildx imagetools inspect "${CE_IMAGE}" --format '{{.Manifest.Digest}}')"
+          EE_DIGEST="$(docker buildx imagetools inspect "${EE_IMAGE}" --format '{{.Manifest.Digest}}')"
+
+          PREV_CE="$(docker buildx imagetools inspect "gravitl/netmaker:${VERSION}" --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
+          PREV_EE="$(docker buildx imagetools inspect "gravitl/netmaker:${VERSION}-ee" --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
+
+          docker buildx imagetools create \
+            -t "gravitl/netmaker:${VERSION}" \
+            "gravitl/netmaker@${CE_DIGEST}"
+          docker buildx imagetools create \
+            -t "gravitl/netmaker:${VERSION}-ee" \
+            "gravitl/netmaker@${EE_DIGEST}"
+
+          echo "ce_digest=${CE_DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "ee_digest=${EE_DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "prev_ce_digest=${PREV_CE}" >> "$GITHUB_OUTPUT"
+          echo "prev_ee_digest=${PREV_EE}" >> "$GITHUB_OUTPUT"
+
+      - name: Append rollback note to GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          REVISION: ${{ steps.meta.outputs.revision }}
+          CE_DIGEST: ${{ steps.promote.outputs.ce_digest }}
+          EE_DIGEST: ${{ steps.promote.outputs.ee_digest }}
+        run: |
+          set -euo pipefail
+          chmod +x .github/workflows/scripts/server-patch.sh
+          .github/workflows/scripts/server-patch.sh append-rollback-notes \
+            "${VERSION}" \
+            "${REVISION}" \
+            "${CE_DIGEST}" \
+            "${EE_DIGEST}"
+
+      - name: Summary
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          REVISION: ${{ steps.meta.outputs.revision }}
+          REVISION_TAG: ${{ steps.meta.outputs.revision_tag }}
+          CE_DIGEST: ${{ steps.promote.outputs.ce_digest }}
+          EE_DIGEST: ${{ steps.promote.outputs.ee_digest }}
+          PREV_CE: ${{ steps.promote.outputs.prev_ce_digest }}
+          PREV_EE: ${{ steps.promote.outputs.prev_ee_digest }}
+        run: |
+          {
+            echo "## Server patch rollback complete"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Product version | ${VERSION} |"
+            echo "| Restored revision | ${REVISION} |"
+            echo "| Source tag | ${REVISION_TAG} |"
+            echo "| CE digest | ${CE_DIGEST} |"
+            echo "| EE digest | ${EE_DIGEST} |"
+            echo "| Previous mutable CE digest | ${PREV_CE} |"
+            echo "| Previous mutable EE digest | ${PREV_EE} |"
+          } >> "$GITHUB_STEP_SUMMARY"

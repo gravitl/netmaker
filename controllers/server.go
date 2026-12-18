@@ -113,6 +113,9 @@ func getStatus(w http.ResponseWriter, r *http.Request) {
 		TrialEndDate     time.Time `json:"trial_end_date"`
 		IsOnTrialLicense bool      `json:"is_on_trial_license"`
 		Version          string    `json:"version"`
+		BuildRevision    string    `json:"build_revision,omitempty"`
+		GitCommit        string    `json:"git_commit,omitempty"`
+		BuildDate        string    `json:"build_date,omitempty"`
 	}
 
 	licenseErr := ""
@@ -160,6 +163,9 @@ func getStatus(w http.ResponseWriter, r *http.Request) {
 		IsPro:            servercfg.IsPro,
 		DeploymentMode:   logic.GetDeploymentMode(),
 		Version:          servercfg.Version,
+		BuildRevision:    servercfg.GetBuildRevision(),
+		GitCommit:        servercfg.GetGitCommit(),
+		BuildDate:        servercfg.GetBuildDate(),
 		//TrialEndDate:     trialEndDate,
 		//IsOnTrialLicense: isOnTrial,
 	}

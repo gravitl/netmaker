@@ -23,6 +23,9 @@ type Emqxdeploy string
 
 var (
 	Version                     = "dev"
+	BuildRevision               = ""
+	GitCommit                   = ""
+	BuildDate                   = ""
 	IsPro                       = false
 	EmqxCloudDeploy  Emqxdeploy = "cloud"
 	EmqxOnPremDeploy Emqxdeploy = "on-prem"
@@ -106,6 +109,36 @@ func SetVersion(v string) {
 // GetVersion - version of netmaker
 func GetVersion() string {
 	return Version
+}
+
+// SetBuildRevision - set server build revision (e.g. r2)
+func SetBuildRevision(v string) {
+	BuildRevision = v
+}
+
+// GetBuildRevision - server build revision
+func GetBuildRevision() string {
+	return BuildRevision
+}
+
+// SetGitCommit - set full git commit SHA used for this build
+func SetGitCommit(v string) {
+	GitCommit = v
+}
+
+// GetGitCommit - full git commit SHA used for this build
+func GetGitCommit() string {
+	return GitCommit
+}
+
+// SetBuildDate - set UTC build timestamp
+func SetBuildDate(v string) {
+	BuildDate = v
+}
+
+// GetBuildDate - UTC build timestamp
+func GetBuildDate() string {
+	return BuildDate
 }
 
 // GetServerHostIP - fetches server IP

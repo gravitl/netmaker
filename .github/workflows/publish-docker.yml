@@ -11,84 +11,230 @@ on:
       tag:
         type: string
         required: true
+        description: 'Primary docker tag (mutable product tag or single publish tag)'
+      revision_tag:
+        type: string
+        required: false
+        default: ''
+        description: 'Immutable revision tag (e.g. v1.8.0-r2). When set, also pushes commit tag.'
+      commit_sha:
+        type: string
+        required: false
+        default: ''
+        description: 'Full git commit SHA for metadata and commit-specific image tag'
+      version:
+        type: string
+        required: false
+        default: ''
+        description: 'Product version injected into the binary and OCI labels'
+      revision:
+        type: string
+        required: false
+        default: ''
+        description: 'Server build revision (e.g. r2)'
+      build_date:
+        type: string
+        required: false
+        default: ''
+        description: 'UTC RFC3339 build timestamp'
+      immutable_only:
+        type: boolean
+        required: false
+        default: false
+        description: 'When true with revision_tag, push only revision and commit tags (skip mutable product tag)'
+    outputs:
+      ce_digest:
+        description: 'CE image index digest'
+        value: ${{ jobs.docker.outputs.digest }}
+      ee_digest:
+        description: 'EE image index digest'
+        value: ${{ jobs.docker-pro.outputs.digest }}
 
 jobs:
   docker:
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
-      -
-        name: Set tag
+      - name: Set tag
+        id: meta
         run: |
-            if [[ -n "${{ inputs.tag }}" ]]; then
-              TAG=${{ inputs.tag }}
-            elif [[ "${{ github.ref_name }}" == 'master' ]]; then
-              TAG="latest"
-            else
-              TAG="${{ github.ref_name }}"
+          if [[ -n "${{ inputs.tag }}" ]]; then
+            TAG="${{ inputs.tag }}"
+          elif [[ "${{ github.ref_name }}" == 'master' ]]; then
+            TAG="latest"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+
+          REVISION_TAG="${{ inputs.revision_tag }}"
+          COMMIT_SHA="${{ inputs.commit_sha }}"
+          IMMUTABLE_ONLY="${{ inputs.immutable_only }}"
+          SHORT_SHA=""
+          if [[ -n "${COMMIT_SHA}" ]]; then
+            SHORT_SHA="${COMMIT_SHA:0:12}"
+          fi
+
+          TAGS=""
+          if [[ "${IMMUTABLE_ONLY}" == "true" && -n "${REVISION_TAG}" ]]; then
+            TAGS="${{ github.repository }}:${REVISION_TAG}"
+            if [[ -n "${SHORT_SHA}" ]]; then
+              TAGS+=$'\n'"${{ github.repository }}:${TAG}-${SHORT_SHA}"
             fi
-            echo "TAG=${TAG}" >> $GITHUB_ENV
-      -
-        name: Checkout
+          else
+            TAGS="${{ github.repository }}:${TAG}"
+            if [[ -n "${REVISION_TAG}" ]]; then
+              TAGS+=$'\n'"${{ github.repository }}:${REVISION_TAG}"
+            fi
+            if [[ -n "${SHORT_SHA}" && -n "${REVISION_TAG}" ]]; then
+              TAGS+=$'\n'"${{ github.repository }}:${TAG}-${SHORT_SHA}"
+            fi
+          fi
+
+          {
+            echo "tags<<EOF"
+            echo "${TAGS}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+          BUILD_DATE="${{ inputs.build_date }}"
+          if [[ -z "${BUILD_DATE}" ]]; then
+            BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          fi
+          echo "BUILD_DATE=${BUILD_DATE}" >> "$GITHUB_ENV"
+          echo "COMMIT_SHA=${COMMIT_SHA}" >> "$GITHUB_ENV"
+          echo "VERSION=${{ inputs.version }}" >> "$GITHUB_ENV"
+          echo "REVISION=${{ inputs.revision }}" >> "$GITHUB_ENV"
+
+      - name: Checkout
         uses: actions/checkout@v7
-      -
-        name: Set up QEMU
+        with:
+          ref: ${{ inputs.commit_sha != '' && inputs.commit_sha || github.sha }}
+
+      - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
-      -
-        name: Set up Docker Buildx
+
+      - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
-      -
-        name: Login to DockerHub
+
+      - name: Login to DockerHub
         uses: docker/login-action@v4.6.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      -
-        name: Build and push
+
+      - name: Build and push
+        id: build
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64, linux/arm64, linux/arm/v7
           push: true
-          tags: ${{ github.repository }}:${{ env.TAG }}
-          build-args: | 
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
             tags=ce
+            version=${{ env.VERSION }}
+            revision=${{ env.REVISION }}
+            commit=${{ env.COMMIT_SHA }}
+            build_date=${{ env.BUILD_DATE }}
+          labels: |
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.revision=${{ env.COMMIT_SHA }}
+            org.opencontainers.image.created=${{ env.BUILD_DATE }}
+            org.opencontainers.image.source=https://github.com/gravitl/netmaker
+            netmaker.build.revision=${{ env.REVISION }}
 
   docker-pro:
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
-      -
-        name: Set tag
+      - name: Set tag
+        id: meta
         run: |
-            if [[ -n "${{ inputs.tag }}" ]]; then
-              TAG=${{ inputs.tag }}
-            elif [[ "${{ github.ref_name }}" == 'master' ]]; then
-              TAG="latest"
-            else
-              TAG="${{ github.ref_name }}"
+          if [[ -n "${{ inputs.tag }}" ]]; then
+            TAG="${{ inputs.tag }}"
+          elif [[ "${{ github.ref_name }}" == 'master' ]]; then
+            TAG="latest"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+
+          REVISION_TAG="${{ inputs.revision_tag }}"
+          COMMIT_SHA="${{ inputs.commit_sha }}"
+          IMMUTABLE_ONLY="${{ inputs.immutable_only }}"
+          SHORT_SHA=""
+          if [[ -n "${COMMIT_SHA}" ]]; then
+            SHORT_SHA="${COMMIT_SHA:0:12}"
+          fi
+
+          TAGS=""
+          if [[ "${IMMUTABLE_ONLY}" == "true" && -n "${REVISION_TAG}" ]]; then
+            TAGS="${{ github.repository }}:${REVISION_TAG}-ee"
+            if [[ -n "${SHORT_SHA}" ]]; then
+              TAGS+=$'\n'"${{ github.repository }}:${TAG}-${SHORT_SHA}-ee"
             fi
-            echo "TAG=${TAG}" >> $GITHUB_ENV
-      -
-        name: Checkout
+          else
+            TAGS="${{ github.repository }}:${TAG}-ee"
+            if [[ -n "${REVISION_TAG}" ]]; then
+              TAGS+=$'\n'"${{ github.repository }}:${REVISION_TAG}-ee"
+            fi
+            if [[ -n "${SHORT_SHA}" && -n "${REVISION_TAG}" ]]; then
+              TAGS+=$'\n'"${{ github.repository }}:${TAG}-${SHORT_SHA}-ee"
+            fi
+          fi
+
+          {
+            echo "tags<<EOF"
+            echo "${TAGS}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+          BUILD_DATE="${{ inputs.build_date }}"
+          if [[ -z "${BUILD_DATE}" ]]; then
+            BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          fi
+          echo "BUILD_DATE=${BUILD_DATE}" >> "$GITHUB_ENV"
+          echo "COMMIT_SHA=${COMMIT_SHA}" >> "$GITHUB_ENV"
+          echo "VERSION=${{ inputs.version }}" >> "$GITHUB_ENV"
+          echo "REVISION=${{ inputs.revision }}" >> "$GITHUB_ENV"
+
+      - name: Checkout
         uses: actions/checkout@v7
-      -
-        name: Set up QEMU
+        with:
+          ref: ${{ inputs.commit_sha != '' && inputs.commit_sha || github.sha }}
+
+      - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
-      -
-        name: Set up Docker Buildx
+
+      - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
-      - 
-        name: Login to DockerHub
+
+      - name: Login to DockerHub
         uses: docker/login-action@v4.6.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      -
-        name: Build and push
+
+      - name: Build and push
+        id: build
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64, linux/arm64
           push: true
-          tags: ${{ github.repository }}:${{ env.TAG }}-ee
+          tags: ${{ steps.meta.outputs.tags }}
           build-args: |
             tags=ee
+            version=${{ env.VERSION }}
+            revision=${{ env.REVISION }}
+            commit=${{ env.COMMIT_SHA }}
+            build_date=${{ env.BUILD_DATE }}
+          labels: |
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.revision=${{ env.COMMIT_SHA }}
+            org.opencontainers.image.created=${{ env.BUILD_DATE }}
+            org.opencontainers.image.source=https://github.com/gravitl/netmaker
+            netmaker.build.revision=${{ env.REVISION }}

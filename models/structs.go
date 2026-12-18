@@ -320,6 +320,9 @@ type ServerConfig struct {
 	GRPC                        string `yaml:"grpc"`
 	DNSMode                     string `yaml:"dnsmode"`
 	Version                     string `yaml:"version"`
+	BuildRevision               string `yaml:"build_revision" json:"build_revision,omitempty"`
+	GitCommit                   string `yaml:"git_commit" json:"git_commit,omitempty"`
+	BuildDate                   string `yaml:"build_date" json:"build_date,omitempty"`
 	MQPort                      string `yaml:"mqport"`
 	MQUserName                  string `yaml:"mq_username"`
 	MQPassword                  string `yaml:"mq_password"`

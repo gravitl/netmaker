@@ -21,7 +21,15 @@ PLATFORMS_EE ?= linux/amd64,linux/arm64
 
 BUILD_TAGS_CE ?= ce
 BUILD_TAGS_EE ?= ee
-LDFLAGS ?= -s -w
+VERSION ?=
+BUILD_REVISION ?=
+GIT_COMMIT ?= $(shell git rev-parse HEAD 2>/dev/null || true)
+BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+LDFLAGS_BASE ?= -s -w
+# Only inject main.version when VERSION is set so local builds keep main.go's product version.
+LDFLAGS_META = -X main.buildRevision=$(BUILD_REVISION) -X main.gitCommit=$(GIT_COMMIT) -X main.buildDate=$(BUILD_DATE) \
+	$(if $(VERSION),-X main.version=$(VERSION),)
+LDFLAGS ?= $(LDFLAGS_BASE) $(LDFLAGS_META)
 CGO_ENABLED ?= 1
 BIN_DIR ?= bin
 GO ?= go
@@ -30,6 +38,11 @@ GOMAXPROCS ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo
 # Shared go build invocation — uses parallel compilation and build cache by default.
 # Avoid `go build -a` unless you need a full rebuild.
 GO_BUILD = CGO_ENABLED=$(CGO_ENABLED) GOMAXPROCS=$(GOMAXPROCS) $(GO) build -ldflags="$(LDFLAGS)"
+
+DOCKER_BUILD_ARGS = --build-arg version=$(VERSION) \
+	--build-arg revision=$(BUILD_REVISION) \
+	--build-arg commit=$(GIT_COMMIT) \
+	--build-arg build_date=$(BUILD_DATE)
 
 .DEFAULT_GOAL := help
 
@@ -90,6 +103,7 @@ build-ee-timed: check-cgo deps ## Time an EE build (useful for diagnosing slow c
 image-ce: ## Build CE Docker image ($(IMAGE):$(TAG))
 	docker build \
 		--build-arg tags=$(BUILD_TAGS_CE) \
+		$(DOCKER_BUILD_ARGS) \
 		-t $(IMAGE):$(TAG) \
 		-f $(DOCKERFILE) \
 		.
@@ -97,6 +111,7 @@ image-ce: ## Build CE Docker image ($(IMAGE):$(TAG))
 image-ee: ## Build EE Docker image ($(IMAGE):$(TAG)-ee)
 	docker build \
 		--build-arg tags=$(BUILD_TAGS_EE) \
+		$(DOCKER_BUILD_ARGS) \
 		-t $(IMAGE):$(TAG)-ee \
 		-f $(DOCKERFILE) \
 		.
@@ -107,6 +122,7 @@ push-ce: ## Build and push CE multi-arch image ($(IMAGE):$(TAG))
 	docker buildx build \
 		--platform $(PLATFORMS_CE) \
 		--build-arg tags=$(BUILD_TAGS_CE) \
+		$(DOCKER_BUILD_ARGS) \
 		-t $(IMAGE):$(TAG) \
 		-f $(DOCKERFILE) \
 		--push \
@@ -116,6 +132,7 @@ push-ee: ## Build and push EE multi-arch image ($(IMAGE):$(TAG)-ee)
 	docker buildx build \
 		--platform $(PLATFORMS_EE) \
 		--build-arg tags=$(BUILD_TAGS_EE) \
+		$(DOCKER_BUILD_ARGS) \
 		-t $(IMAGE):$(TAG)-ee \
 		-f $(DOCKERFILE) \
 		--push \

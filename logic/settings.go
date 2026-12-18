@@ -356,6 +356,9 @@ func GetServerConfig(ctx context.Context) config.ServerConfig {
 	cfg.Database = servercfg.GetDB()
 	cfg.Platform = servercfg.GetPlatform()
 	cfg.Version = servercfg.GetVersion()
+	cfg.BuildRevision = servercfg.GetBuildRevision()
+	cfg.GitCommit = servercfg.GetGitCommit()
+	cfg.BuildDate = servercfg.GetBuildDate()
 	cfg.PublicIp = servercfg.GetServerHostIP()
 
 	// == auth config ==
@@ -409,6 +412,9 @@ func GetServerInfo(ctx context.Context) models.ServerConfig {
 		cfg.DNSMode = "on"
 	}
 	cfg.Version = servercfg.GetVersion()
+	cfg.BuildRevision = servercfg.GetBuildRevision()
+	cfg.GitCommit = servercfg.GetGitCommit()
+	cfg.BuildDate = servercfg.GetBuildDate()
 	cfg.IsPro = servercfg.IsPro
 	cfg.MetricInterval = serverSettings.MetricInterval
 	cfg.MetricsPort = serverSettings.MetricsPort

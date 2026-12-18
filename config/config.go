@@ -53,6 +53,9 @@ type ServerConfig struct {
 	DNSMode                    string        `yaml:"dnsmode"`
 	DisableRemoteIPCheck       string        `yaml:"disableremoteipcheck"`
 	Version                    string        `yaml:"version"`
+	BuildRevision              string        `yaml:"build_revision" json:"build_revision,omitempty"`
+	GitCommit                  string        `yaml:"git_commit" json:"git_commit,omitempty"`
+	BuildDate                  string        `yaml:"build_date" json:"build_date,omitempty"`
 	SQLConn                    string        `yaml:"sqlconn"`
 	Platform                   string        `yaml:"platform"`
 	Database                   string        `yaml:"database"`

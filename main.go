@@ -39,7 +39,12 @@ import (
 	"golang.org/x/exp/slog"
 )
 
-var version = "v1.8.0"
+var (
+	version       = "v1.8.0"
+	buildRevision = ""
+	gitCommit     = ""
+	buildDate     = ""
+)
 
 //	@title			NetMaker
 //	@version		1.8.0
@@ -63,6 +68,9 @@ func main() {
 	setVerbosity()
 	setupConfig(*absoluteConfigPath)
 	servercfg.SetVersion(version)
+	servercfg.SetBuildRevision(buildRevision)
+	servercfg.SetGitCommit(gitCommit)
+	servercfg.SetBuildDate(buildDate)
 	fmt.Println(models.RetrieveLogo()) // print the logo
 	initialize()                       // initial db and acls
 	setGarbageCollection()

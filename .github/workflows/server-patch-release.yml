@@ -1,0 +1,327 @@
+# Independent server-side patch release.
+# Publishes immutable revision image tags, creates git tag vX.Y.Z-rN,
+# then promotes mutable product image tags. Does not rebuild UI/netclient
+# or invoke the full product release workflow.
+name: Server Patch Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Product release version (e.g. v1.8.0)'
+        required: true
+        type: string
+      ref:
+        description: 'Release branch or commit (default: release-<version>)'
+        required: false
+        type: string
+        default: ''
+      patch_summary:
+        description: 'Public patch summary for release notes (markdown bullets)'
+        required: true
+        type: string
+      references:
+        description: 'Optional public advisory/issue references'
+        required: false
+        type: string
+        default: ''
+      dry_run:
+        description: 'Validate and compute next revision without publishing'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: server-patch-${{ inputs.version }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      revision: ${{ steps.resolve.outputs.revision }}
+      revision_tag: ${{ steps.resolve.outputs.revision_tag }}
+      commit: ${{ steps.resolve.outputs.commit }}
+      short_sha: ${{ steps.resolve.outputs.short_sha }}
+      release_branch: ${{ steps.resolve.outputs.release_branch }}
+      build_date: ${{ steps.resolve.outputs.build_date }}
+      dry_run: ${{ steps.resolve.outputs.dry_run }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve revision metadata
+        id: resolve
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_REF: ${{ inputs.ref }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          SCRIPT=".github/workflows/scripts/server-patch.sh"
+          chmod +x "${SCRIPT}"
+
+          VERSION="$("${SCRIPT}" normalize-version "${INPUT_VERSION}")"
+          RELEASE_BRANCH="release-${VERSION}"
+          REF="${INPUT_REF}"
+          if [[ -z "${REF}" ]]; then
+            REF="${RELEASE_BRANCH}"
+          fi
+
+          git fetch origin --tags --force
+          git fetch origin "${RELEASE_BRANCH}" || true
+
+          COMMIT="$("${SCRIPT}" resolve-commit "${REF}")"
+          "${SCRIPT}" assert-product-tag "${VERSION}"
+          "${SCRIPT}" assert-on-release-branch "${VERSION}" "${COMMIT}"
+
+          REVISION="$("${SCRIPT}" next-revision "${VERSION}")"
+          REVISION_TAG="${VERSION}-${REVISION}"
+          "${SCRIPT}" assert-revision-tag-absent "${REVISION_TAG}"
+
+          SHORT_SHA="${COMMIT:0:12}"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "revision=${REVISION}" >> "$GITHUB_OUTPUT"
+          echo "revision_tag=${REVISION_TAG}" >> "$GITHUB_OUTPUT"
+          echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "release_branch=${RELEASE_BRANCH}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
+          echo "dry_run=${DRY_RUN}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Server patch prepare"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Product version | ${VERSION} |"
+            echo "| Next revision | ${REVISION} |"
+            echo "| Git tag | ${REVISION_TAG} |"
+            echo "| Commit | ${COMMIT} |"
+            echo "| Release branch | ${RELEASE_BRANCH} |"
+            echo "| Dry run | ${DRY_RUN} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [[ "${DRY_RUN}" == "true" ]]; then
+            echo "Dry run enabled — stopping before tests/publish."
+          fi
+
+  test:
+    needs: prepare
+    if: needs.prepare.outputs.dry_run != 'true'
+    uses: ./.github/workflows/test.yml
+    with:
+      ref: ${{ needs.prepare.outputs.commit }}
+
+  publish-immutable:
+    needs: [prepare, test]
+    if: needs.prepare.outputs.dry_run != 'true'
+    uses: ./.github/workflows/publish-docker.yml
+    with:
+      tag: ${{ needs.prepare.outputs.version }}
+      revision_tag: ${{ needs.prepare.outputs.revision_tag }}
+      commit_sha: ${{ needs.prepare.outputs.commit }}
+      version: ${{ needs.prepare.outputs.version }}
+      revision: ${{ needs.prepare.outputs.revision }}
+      build_date: ${{ needs.prepare.outputs.build_date }}
+      immutable_only: true
+    secrets: inherit
+
+  verify:
+    needs: [prepare, publish-immutable]
+    if: needs.prepare.outputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      ce_digest: ${{ steps.verify.outputs.ce_digest }}
+      ee_digest: ${{ steps.verify.outputs.ee_digest }}
+      prev_ce_digest: ${{ steps.prev.outputs.prev_ce_digest }}
+      prev_ee_digest: ${{ steps.prev.outputs.prev_ee_digest }}
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login to DockerHub
+        uses: docker/login-action@v4.6.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Capture previous mutable digests
+        id: prev
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          PREV_CE="$(docker buildx imagetools inspect "gravitl/netmaker:${VERSION}" --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
+          PREV_EE="$(docker buildx imagetools inspect "gravitl/netmaker:${VERSION}-ee" --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
+          echo "prev_ce_digest=${PREV_CE}" >> "$GITHUB_OUTPUT"
+          echo "prev_ee_digest=${PREV_EE}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify immutable images
+        id: verify
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REVISION_TAG: ${{ needs.prepare.outputs.revision_tag }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          EXPECT_CE: ${{ needs.publish-immutable.outputs.ce_digest }}
+          EXPECT_EE: ${{ needs.publish-immutable.outputs.ee_digest }}
+        run: |
+          set -euo pipefail
+          CE_IMAGE="gravitl/netmaker:${REVISION_TAG}"
+          EE_IMAGE="gravitl/netmaker:${REVISION_TAG}-ee"
+
+          CE_DIGEST="$(docker buildx imagetools inspect "${CE_IMAGE}" --format '{{.Manifest.Digest}}')"
+          EE_DIGEST="$(docker buildx imagetools inspect "${EE_IMAGE}" --format '{{.Manifest.Digest}}')"
+
+          if [[ -n "${EXPECT_CE}" && "${CE_DIGEST}" != "${EXPECT_CE}" ]]; then
+            echo "ERROR: CE digest mismatch: got ${CE_DIGEST}, expected ${EXPECT_CE}" >&2
+            exit 1
+          fi
+          if [[ -n "${EXPECT_EE}" && "${EE_DIGEST}" != "${EXPECT_EE}" ]]; then
+            echo "ERROR: EE digest mismatch: got ${EE_DIGEST}, expected ${EXPECT_EE}" >&2
+            exit 1
+          fi
+
+          CE_REV="$(docker buildx imagetools inspect "${CE_IMAGE}" --format '{{index .Manifest.Annotations "org.opencontainers.image.revision"}}' 2>/dev/null || true)"
+          if [[ -n "${CE_REV}" && "${CE_REV}" != "${COMMIT}" ]]; then
+            echo "WARNING: CE image revision label ${CE_REV} != ${COMMIT}"
+          fi
+
+          echo "ce_digest=${CE_DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "ee_digest=${EE_DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "Verified ${CE_IMAGE} @ ${CE_DIGEST}"
+          echo "Verified ${EE_IMAGE} @ ${EE_DIGEST}"
+
+  tag-and-promote:
+    needs: [prepare, verify]
+    if: needs.prepare.outputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      # Checkout the workflow ref (not the release commit) so helper scripts exist
+      # even when patching an older release branch tip.
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login to DockerHub
+        uses: docker/login-action@v4.6.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Create immutable git revision tag
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REVISION: ${{ needs.prepare.outputs.revision }}
+          REVISION_TAG: ${{ needs.prepare.outputs.revision_tag }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: |
+          set -euo pipefail
+          git fetch origin --tags --force
+          git fetch origin "${COMMIT}"
+          if git rev-parse --verify "refs/tags/${REVISION_TAG}" >/dev/null 2>&1; then
+            EXISTING="$(git rev-parse "refs/tags/${REVISION_TAG}^{commit}")"
+            if [[ "${EXISTING}" != "${COMMIT}" ]]; then
+              echo "ERROR: tag ${REVISION_TAG} exists at ${EXISTING}, expected ${COMMIT}" >&2
+              exit 1
+            fi
+            echo "Git tag ${REVISION_TAG} already points at ${COMMIT}"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "${REVISION_TAG}" "${COMMIT}" -m "Server patch ${VERSION} ${REVISION}"
+            git push origin "refs/tags/${REVISION_TAG}"
+          fi
+
+      - name: Promote mutable product image tags by digest
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CE_DIGEST: ${{ needs.verify.outputs.ce_digest }}
+          EE_DIGEST: ${{ needs.verify.outputs.ee_digest }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create \
+            -t "gravitl/netmaker:${VERSION}" \
+            "gravitl/netmaker@${CE_DIGEST}"
+          docker buildx imagetools create \
+            -t "gravitl/netmaker:${VERSION}-ee" \
+            "gravitl/netmaker@${EE_DIGEST}"
+
+          NEW_CE="$(docker buildx imagetools inspect "gravitl/netmaker:${VERSION}" --format '{{.Manifest.Digest}}')"
+          NEW_EE="$(docker buildx imagetools inspect "gravitl/netmaker:${VERSION}-ee" --format '{{.Manifest.Digest}}')"
+          if [[ "${NEW_CE}" != "${CE_DIGEST}" ]]; then
+            echo "ERROR: CE mutable promote digest mismatch" >&2
+            exit 1
+          fi
+          if [[ "${NEW_EE}" != "${EE_DIGEST}" ]]; then
+            echo "ERROR: EE mutable promote digest mismatch" >&2
+            exit 1
+          fi
+
+      - name: Append GitHub release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REVISION: ${{ needs.prepare.outputs.revision }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          REVISION_TAG: ${{ needs.prepare.outputs.revision_tag }}
+          CE_DIGEST: ${{ needs.verify.outputs.ce_digest }}
+          EE_DIGEST: ${{ needs.verify.outputs.ee_digest }}
+          PATCH_SUMMARY: ${{ inputs.patch_summary }}
+          REFERENCES: ${{ inputs.references }}
+        run: |
+          set -euo pipefail
+          chmod +x .github/workflows/scripts/server-patch.sh
+          .github/workflows/scripts/server-patch.sh append-release-notes \
+            "${VERSION}" \
+            "${REVISION}" \
+            "${COMMIT}" \
+            "${REVISION_TAG}" \
+            "${REVISION_TAG}" \
+            "${CE_DIGEST}" \
+            "${EE_DIGEST}" \
+            "${PATCH_SUMMARY}" \
+            "${REFERENCES}"
+
+      - name: Workflow summary
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REVISION: ${{ needs.prepare.outputs.revision }}
+          REVISION_TAG: ${{ needs.prepare.outputs.revision_tag }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          CE_DIGEST: ${{ needs.verify.outputs.ce_digest }}
+          EE_DIGEST: ${{ needs.verify.outputs.ee_digest }}
+          PREV_CE: ${{ needs.verify.outputs.prev_ce_digest }}
+          PREV_EE: ${{ needs.verify.outputs.prev_ee_digest }}
+        run: |
+          {
+            echo "## Server patch release complete"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Product version | ${VERSION} |"
+            echo "| Server revision | ${REVISION} |"
+            echo "| Source tag | ${REVISION_TAG} |"
+            echo "| Source commit | ${COMMIT} |"
+            echo "| CE image | gravitl/netmaker:${REVISION_TAG} |"
+            echo "| EE image | gravitl/netmaker:${REVISION_TAG}-ee |"
+            echo "| CE digest | ${CE_DIGEST} |"
+            echo "| EE digest | ${EE_DIGEST} |"
+            echo "| Previous CE digest | ${PREV_CE} |"
+            echo "| Previous EE digest | ${PREV_EE} |"
+            echo "| Mutable CE tag | gravitl/netmaker:${VERSION} |"
+            echo "| Mutable EE tag | gravitl/netmaker:${VERSION}-ee |"
+          } >> "$GITHUB_STEP_SUMMARY"

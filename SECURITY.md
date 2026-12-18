@@ -10,6 +10,19 @@ Netmaker may deliver security and maintenance fixes to existing release branches
 
 Individual component builds may be identified by their build revision, Git commit SHA, or container image digest.
 
+### Server patch identification
+
+Server-only patches keep the product version (for example `v1.8.0`) and publish an immutable revision:
+
+| Identifier | Example |
+|---|---|
+| Product / mutable image tag | `gravitl/netmaker:v1.8.0` (latest approved patch) |
+| Immutable revision image tag | `gravitl/netmaker:v1.8.0-r2` |
+| Immutable git revision tag | `v1.8.0-r2` |
+| Runtime metadata | `/api/server/status` fields `version`, `build_revision`, `git_commit`, `build_date` |
+
+The original product git tag (for example `v1.8.0`) is never moved. The first server patch for a release is revision `r2` (`r1` is the original release build). Patches are published with the **Server Patch Release** workflow; rollbacks use **Server Patch Rollback**.
+
 Security researchers should validate their findings against the latest patched build and corresponding supported release branch. Reports based on an original release tag may reference issues that have already been addressed.
 
 Customers are encouraged to keep their deployments updated with the latest patched builds of supported releases.
