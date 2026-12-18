@@ -178,12 +178,20 @@ func TestRegisterDevice(t *testing.T) {
 	require.NoError(t, otherUser.Create(ctx))
 	t.Cleanup(func() { _ = otherUser.Delete(ctx) })
 
-	dup := &schema.Host{ID: hostID, Name: "device-reg-host", OS: "linux", Version: "dev", TrafficKeyPublic: []byte{1, 2, 3}}
+	wrongPass := &schema.Host{ID: hostID, Name: "device-reg-host", OS: "linux", Version: "dev", HostPass: "wrong-pass", TrafficKeyPublic: []byte{1, 2, 3}}
+	_, err = RegisterDevice(ctx, otherUser, wrongPass)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "error verifying host's identity")
+	got, err := VerifyDeviceHostAccess(ctx, owner, hostID.String())
+	require.NoError(t, err)
+	assert.Equal(t, owner, got.OwnerUsername)
+
+	dup := &schema.Host{ID: hostID, Name: "device-reg-host", OS: "linux", Version: "dev", HostPass: "test-host-pass", TrafficKeyPublic: []byte{1, 2, 3}}
 	resp, err = RegisterDevice(ctx, otherUser, dup)
 	require.NoError(t, err)
 	assert.Equal(t, other, resp.RequestedHost.OwnerUsername)
 
-	got, err := VerifyDeviceHostAccess(ctx, other, hostID.String())
+	got, err = VerifyDeviceHostAccess(ctx, other, hostID.String())
 	require.NoError(t, err)
 	assert.Equal(t, other, got.OwnerUsername)
 
