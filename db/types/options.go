@@ -55,6 +55,13 @@ func WithPagination(page, pageSize int) Option {
 	}
 }
 
+// WithOffsetLimit is for when the rows to fetch don't line up with a page, otherwise use WithPagination.
+func WithOffsetLimit(offset, limit int) Option {
+	return func(db *gorm.DB) *gorm.DB {
+		return db.Offset(offset).Limit(limit)
+	}
+}
+
 // WithFilter applies a WHERE clause for the given column.
 // IMPORTANT: `field` MUST be a trusted, hardcoded column name.
 // NEVER pass user-supplied strings as `field`.
