@@ -484,11 +484,11 @@ func updateEnrollmentKey(w http.ResponseWriter, r *http.Request) {
 // @Failure     500 {object} models.ErrorResponse
 func handleHostRegister(w http.ResponseWriter, r *http.Request) {
 	token := mux.Vars(r)["token"]
-	logger.Log(0, "received registration attempt with token", token)
+	logger.Log(0, "received registration attempt")
 
 	enrollmentKey, err := logic.DeTokenize(r.Context(), token)
 	if err != nil {
-		logger.Log(0, "invalid enrollment key used", token, err.Error())
+		logger.Log(0, "invalid enrollment key used", err.Error())
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "badrequest"))
 		return
 	}
