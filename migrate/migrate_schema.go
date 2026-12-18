@@ -13,11 +13,11 @@ import (
 
 type migrationFunc func(ctx context.Context) error
 
-// ErrMigrationV170Required is returned when v1.8.0 migration is attempted before
-// migration-v1.7.0 completed on a prior v1.7.0 deployment.
-var ErrMigrationV170Required = errors.New(
-	"migration-v1.7.0 must complete on Netmaker v1.7.0 before upgrading to v1.8.0; " +
-		"deploy v1.7.0, restart the server successfully, then upgrade to v1.8.0",
+// ErrMigrationV180Required is returned when v1.8.5 migration is attempted before
+// migration-v1.8.0 completed on a prior v1.8.0 deployment.
+var ErrMigrationV180Required = errors.New(
+	"migration-v1.8.0 must complete on Netmaker v1.8.0 before upgrading to v1.8.5; " +
+		"deploy v1.8.0, restart the server successfully, then upgrade to v1.8.5",
 )
 
 func ToSQLSchema() error {
@@ -28,12 +28,12 @@ func ToSQLSchema() error {
 		return err
 	}
 
-	migratedToV180, err := migrationJobCompleted(db.WithContext(context.TODO()), migrationJobV180)
+	migratedToV185, err := migrationJobCompleted(db.WithContext(context.TODO()), migrationJobV185)
 	if err != nil {
 		return err
 	}
 
-	if migratedToV180 {
+	if migratedToV185 {
 		return nil
 	}
 
@@ -43,17 +43,17 @@ func ToSQLSchema() error {
 	}
 
 	if !newDeployment {
-		migratedToV170, err := migrationJobCompleted(db.WithContext(context.TODO()), migrationJobV170)
+		migratedToV180, err := migrationJobCompleted(db.WithContext(context.TODO()), migrationJobV180)
 		if err != nil {
 			return err
 		}
 
-		if !migratedToV170 {
-			return ErrMigrationV170Required
+		if !migratedToV180 {
+			return ErrMigrationV180Required
 		}
 	}
 
-	return ensureMigrationCompleted(db.WithContext(context.TODO()), migrationJobV180, migrateV1_8_0)
+	return ensureMigrationCompleted(db.WithContext(context.TODO()), migrationJobV185, migrateV1_8_5)
 }
 
 func ensureMigrationCompleted(ctx context.Context, version string, migrate migrationFunc) error {

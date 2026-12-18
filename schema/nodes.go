@@ -65,7 +65,7 @@ type Node struct {
 	// SelectedInternetEgressID is the internet-type egress this node uses as its exit node (empty = none).
 	SelectedInternetEgressID          string                                `json:"selected_internet_egress_id"`
 	AutoRelayedPeers                  datatypes.JSONType[map[string]string] `json:"auto_relayed_peers"`
-	Tags                              datatypes.JSONMap                     `json:"tags"`
+	Tags                              datatypes.JSONMap                     `gorm:"-" json:"tags"`
 	PostureCheckSeverity              Severity                              `json:"posture_check_severity"`
 	PostureCheckLastEvaluationCycleID string                                `json:"posture_check_last_evaluation_cycle_id"`
 	PostureCheckLastEvaluatedAt       time.Time                             `json:"posture_check_last_evaluated_at"`
@@ -461,38 +461,6 @@ func (n *Node) UpdateRelayedClients(ctx context.Context) error {
 		Error
 }
 
-func (n *Node) AssignTag(ctx context.Context, tag string, options ...dbtypes.Option) error {
-	query := db.FromContext(ctx).Model(&Node{})
-	for _, opt := range options {
-		query = opt(query)
-	}
-	if n.ID != "" {
-		query = query.Where("id = ?", n.ID)
-	}
-
-	return query.UpdateColumn(
-		"tags",
-		expr.Merge(
-			"tags",
-			map[string]interface{}{
-				tag: struct{}{},
-			},
-		),
-	).Error
-}
-
-func (n *Node) UnassignTag(ctx context.Context, tag string, options ...dbtypes.Option) error {
-	query := db.FromContext(ctx).Model(&Node{})
-	for _, opt := range options {
-		query = opt(query)
-	}
-	if n.ID != "" {
-		query = query.Where("id = ?", n.ID)
-	}
-
-	return query.UpdateColumn("tags", expr.Remove("tags", tag)).Error
-}
-
 func (n *Node) UpdateLastCheckIn(ctx context.Context) error {
 	return db.FromContext(ctx).Model(&Node{}).
 		Where("id = ?", n.ID).
@@ -553,6 +521,17 @@ func (n *Node) SetAutoRelayedPeer(ctx context.Context, peerID, autoRelayGwID str
 	return db.FromContext(ctx).Model(&Node{}).
 		Where("id = ?", n.ID).
 		UpdateColumn("auto_relayed_peers", expr.Set("auto_relayed_peers", peerID, autoRelayGwID)).
+		Error
+}
+
+// RemoveAutoRelayedPeer deletes a single peerID key from auto_relayed_peers
+// without rewriting the rest of the map (or any other column), matching
+// SetAutoRelayedPeer so concurrent pair updates on the same node cannot
+// clobber each other.
+func (n *Node) RemoveAutoRelayedPeer(ctx context.Context, peerID string) error {
+	return db.FromContext(ctx).Model(&Node{}).
+		Where("id = ?", n.ID).
+		UpdateColumn("auto_relayed_peers", expr.Remove("auto_relayed_peers", peerID)).
 		Error
 }
 

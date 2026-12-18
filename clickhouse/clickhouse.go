@@ -23,6 +23,38 @@ var ErrConnNotFound = errors.New("no connection in context")
 //go:embed initdb.d/02_create_flows_table.sql
 var createFlowsTableScript string
 
+//go:embed initdb.d/03_create_connections_table.sql
+var createConnectionsTableScript string
+
+//go:embed initdb.d/04_create_connections_mv.sql
+var createConnectionsMVScript string
+
+//go:embed initdb.d/05_create_connections_final_view.sql
+var createConnectionsFinalViewScript string
+
+//go:embed initdb.d/06_create_sessions_table.sql
+var createSessionsTableScript string
+
+//go:embed initdb.d/07_create_sessions_mv.sql
+var createSessionsMVScript string
+
+//go:embed initdb.d/08_create_sessions_view.sql
+var createSessionsViewScript string
+
+// initScripts run in order on Initialize; later ones depend on the earlier ones.
+var initScripts = []struct {
+	name   string
+	script string
+}{
+	{"flows table", createFlowsTableScript},
+	{"connections table", createConnectionsTableScript},
+	{"connections materialized view", createConnectionsMVScript},
+	{"connections_final view", createConnectionsFinalViewScript},
+	{"sessions table", createSessionsTableScript},
+	{"sessions materialized view", createSessionsMVScript},
+	{"sessions view", createSessionsViewScript},
+}
+
 func Initialize() error {
 	if ch != nil {
 		return nil
@@ -49,9 +81,11 @@ func Initialize() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	err = chConn.Exec(ctx, createFlowsTableScript)
-	if err != nil {
-		return err
+	for _, s := range initScripts {
+		if err := chConn.Exec(ctx, s.script); err != nil {
+			_ = chConn.Close()
+			return fmt.Errorf("failed to create clickhouse %s: %w", s.name, err)
+		}
 	}
 
 	ch = chConn

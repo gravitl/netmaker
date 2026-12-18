@@ -80,18 +80,18 @@ var GetUserGrpMap = func(ctx context.Context) map[schema.UserGroupID]map[string]
 func NormalizeAndValidateAclAccessType(acl *models.Acl) error {
 	switch acl.AccessType {
 	case "":
-		acl.AccessType = models.NetworkAccess
-	case models.NetworkAccess:
-	case models.ManagedAccess:
+		acl.AccessType = schema.NetworkAccess
+	case schema.NetworkAccess:
+	case schema.ManagedAccess:
 		if acl.ServiceType != models.ManagedSSH {
 			return fmt.Errorf("invalid service type %q for managed access policies", acl.ServiceType)
 		}
-		acl.Proto = models.TCP
+		acl.Proto = schema.TCP
 		acl.Port = []string{}
-		acl.AllowedDirection = models.TrafficDirectionUni
+		acl.AllowedDirection = schema.TrafficDirectionUni
 	default:
 		return fmt.Errorf("invalid access_type %q (valid: %s, %s)",
-			acl.AccessType, models.NetworkAccess, models.ManagedAccess)
+			acl.AccessType, schema.NetworkAccess, schema.ManagedAccess)
 	}
 	return nil
 }
@@ -123,26 +123,26 @@ func ValidateManagedAccessAcl(acl models.Acl) error {
 	if acl.ServiceType != models.ManagedSSH {
 		return fmt.Errorf("invalid service type %q for managed access policies", acl.ServiceType)
 	}
-	if acl.Proto != models.TCP {
+	if acl.Proto != schema.TCP {
 		return errors.New("a managed access policy must use the tcp protocol")
 	}
 	if len(acl.Port) > 0 {
 		return errors.New("a managed access policy does not take ports")
 	}
-	if acl.AllowedDirection != models.TrafficDirectionUni {
+	if acl.AllowedDirection != schema.TrafficDirectionUni {
 		return errors.New("a managed access policy must be unidirectional (source to destination only)")
 	}
 
 	for _, src := range acl.Src {
 		switch src.ID {
-		case models.UserAclID, models.UserGroupAclID, models.NodeTagID, models.NodeID:
+		case schema.UserAclID, schema.UserGroupAclID, schema.NodeTagID, schema.NodeID:
 		default:
 			return fmt.Errorf("invalid source type %q for managed access policies", src.ID)
 		}
 	}
 	for _, dst := range acl.Dst {
 		switch dst.ID {
-		case models.NodeTagID, models.NodeID:
+		case schema.NodeTagID, schema.NodeID:
 		default:
 			return fmt.Errorf("invalid destination type %q for managed access policies", dst.ID)
 		}
@@ -233,7 +233,7 @@ func GetSshAuthorizedIdentitiesForNode(ctx context.Context, targetnode *models.N
 		}
 
 		switch acl.RuleType {
-		case models.UserPolicy:
+		case schema.UserPolicy:
 			if userNodes == nil {
 				userNodes = GetStaticUserNodesByNetwork(ctx, netID)
 				userNodes = append(userNodes, ListUserDevicesByNetwork(ctx, netID.String())...)
@@ -242,13 +242,13 @@ func GetSshAuthorizedIdentitiesForNode(ctx context.Context, targetnode *models.N
 			allowedUsernames := make(map[string]struct{})
 			for _, src := range acl.Src {
 				switch src.ID {
-				case models.UserAclID:
+				case schema.UserAclID:
 					if src.Value == "*" {
 						allSrcUsers = true
 						continue
 					}
 					allowedUsernames[src.Value] = struct{}{}
-				case models.UserGroupAclID:
+				case schema.UserGroupAclID:
 					if userGrpMap == nil {
 						userGrpMap = GetUserGrpMap(ctx)
 					}
@@ -275,13 +275,13 @@ func GetSshAuthorizedIdentitiesForNode(ctx context.Context, targetnode *models.N
 				grant(userNode.Address.IP, sshUsers)
 				grant(userNode.Address6.IP, sshUsers)
 			}
-		case models.DevicePolicy:
+		case schema.DevicePolicy:
 			if tagNodesMap == nil {
 				tagNodesMap = GetTagMapWithNodesByNetwork(ctx, netID, true)
 			}
 			seen := make(map[string]struct{})
 			for _, src := range acl.Src {
-				if src.ID != models.NodeID && src.ID != models.NodeTagID {
+				if src.ID != schema.NodeID && src.ID != schema.NodeTagID {
 					continue
 				}
 				for _, n := range tagNodesMap[models.TagID(src.Value)] {
@@ -422,7 +422,7 @@ func getEgressesFromPolicyTags(tags []models.AclPolicyTag, network string) []sch
 				seen[e.ID] = struct{}{}
 				egresses = append(egresses, e)
 			}
-		case tag.ID == models.EgressID || tag.ID == models.EgressRange:
+		case tag.ID == schema.EgressID || tag.ID == schema.EgressRange:
 			e, err := getEgressByID(tag.Value)
 			if err != nil {
 				continue
@@ -438,12 +438,11 @@ func getEgressesFromPolicyTags(tags []models.AclPolicyTag, network string) []sch
 }
 
 func targetNodeRoutesAnyEgress(targetnode models.Node, egresses []schema.Egress) bool {
-	targetID := targetnode.ID.String()
-	for _, e := range egresses {
-		if !e.Status || len(e.Nodes) == 0 {
+	for i := range egresses {
+		if !egresses[i].Status {
 			continue
 		}
-		if _, ok := e.Nodes[targetID]; ok {
+		if nodeRoutesEgress(&targetnode, &egresses[i]) {
 			return true
 		}
 	}
@@ -608,101 +607,244 @@ func appendEgressSiteToSiteRules(
 	}
 }
 
+// egressRouterIDs is every node that routes e: explicit e.Nodes plus nodes
+// whose tags match e.Tags. target is included when it matches, even if it is
+// absent from networkNodes.
+func egressRouterIDs(e schema.Egress, networkNodes []models.Node, target models.Node) map[string]struct{} {
+	routers := make(map[string]struct{})
+	if !e.Status {
+		return routers
+	}
+	for id := range e.Nodes {
+		if id != "" {
+			routers[id] = struct{}{}
+		}
+	}
+	if len(e.Tags) == 0 {
+		if nodeRoutesEgress(&target, &e) {
+			if id := target.ID.String(); id != "" {
+				routers[id] = struct{}{}
+			}
+		}
+		return routers
+	}
+	for i := range networkNodes {
+		if !nodeRoutesEgress(&networkNodes[i], &e) {
+			continue
+		}
+		if id := networkNodes[i].ID.String(); id != "" {
+			routers[id] = struct{}{}
+		}
+	}
+	if nodeRoutesEgress(&target, &e) {
+		if id := target.ID.String(); id != "" {
+			routers[id] = struct{}{}
+		}
+	}
+	return routers
+}
+
+// egressPairLeavesNode is true when targetID forwards this src→dst pair off-box.
+// Pairs whose ranges both resolve only to targetID never leave the host.
+// Routers come from e.Nodes and from e.Tags.
+func egressPairLeavesNode(src, dst schema.Egress, srcRouters, dstRouters map[string]struct{}, targetID string) bool {
+	if !src.Status || !dst.Status {
+		return false
+	}
+	if src.ID != "" && src.ID == dst.ID {
+		return false
+	}
+	_, srcHere := srcRouters[targetID]
+	_, dstHere := dstRouters[targetID]
+	if !srcHere && !dstHere {
+		return false
+	}
+	if len(srcRouters) == 1 && len(dstRouters) == 1 && srcHere && dstHere {
+		return false
+	}
+	return true
+}
+
+func meshNetsForRouterIDs(routers map[string]struct{}, excludeNodeID string) (ip4 []net.IPNet, ip6 []net.IPNet) {
+	if len(routers) == 0 {
+		return
+	}
+	fake := schema.Egress{Nodes: datatypes.JSONMap{}}
+	for id := range routers {
+		if id == "" || id == excludeNodeID {
+			continue
+		}
+		fake.Nodes[id] = true
+	}
+	if len(fake.Nodes) == 0 {
+		return
+	}
+	return meshNetsForEgressRouters([]schema.Egress{fake}, excludeNodeID)
+}
+
+// egressCIDRs is a parsed v4/v6 range list cached once per egress.
+type egressCIDRs struct {
+	v4, v6 []net.IPNet
+}
+
+// egressSideCIDRs returns the CIDRs of a pre-parsed egress range that this policy allows.
+// Selected IPs replace the egress range, and only those that fall inside it.
+func egressSideCIDRs(ranges egressCIDRs, selected4, selected6 []net.IPNet) (v4, v6 []net.IPNet) {
+	if len(selected4) == 0 && len(selected6) == 0 {
+		return ranges.v4, ranges.v6
+	}
+	for _, s := range selected4 {
+		sel := s
+		for _, r := range ranges.v4 {
+			rng := r
+			if cidrContainsCIDR(&rng, &sel) {
+				v4 = append(v4, sel)
+				break
+			}
+		}
+	}
+	for _, s := range selected6 {
+		sel := s
+		for _, r := range ranges.v6 {
+			rng := r
+			if cidrContainsCIDR(&rng, &sel) {
+				v6 = append(v6, sel)
+				break
+			}
+		}
+	}
+	return v4, v6
+}
+
+func appendUniqueIPNetPairs(dst []struct{ Src, Dst net.IPNet }, src []struct{ Src, Dst net.IPNet }, seen map[string]struct{}) []struct{ Src, Dst net.IPNet } {
+	for _, p := range src {
+		k := p.Src.String() + ">" + p.Dst.String()
+		if _, ok := seen[k]; ok {
+			continue
+		}
+		seen[k] = struct{}{}
+		dst = append(dst, p)
+	}
+	return dst
+}
+
 func getEgressAclRulesForTargetNode(ctx context.Context, targetnode models.Node) map[string]models.AclRule {
 	rules := make(map[string]models.AclRule)
 	policies := getEgressToEgressPoliciesForNode(ctx, targetnode)
 	targetID := targetnode.ID.String()
+	networkNodes, _ := listNetworkNodes(ctx, targetnode.Network)
+	routerCache := make(map[string]map[string]struct{})
+	// meshCache and rangeCache are filled on the first routersOf call for an
+	// egress so the n² pair loop does not repeat GetNodeByID or CIDR parses.
+	meshCache := make(map[string]egressCIDRs)
+	rangeCache := make(map[string]egressCIDRs)
+	routersOf := func(e schema.Egress) map[string]struct{} {
+		if e.ID != "" {
+			if s, ok := routerCache[e.ID]; ok {
+				return s
+			}
+		}
+		s := egressRouterIDs(e, networkNodes, targetnode)
+		if e.ID != "" {
+			routerCache[e.ID] = s
+			var v4, v6 []net.IPNet
+			AppendEgressPolicyRange(e, e.Range, &v4, &v6)
+			rangeCache[e.ID] = egressCIDRs{v4: v4, v6: v6}
+			m4, m6 := meshNetsForRouterIDs(s, targetID)
+			meshCache[e.ID] = egressCIDRs{v4: m4, v6: m6}
+		}
+		return s
+	}
+	rangesOf := func(e schema.Egress) egressCIDRs {
+		if e.ID != "" {
+			if c, ok := rangeCache[e.ID]; ok {
+				return c
+			}
+		}
+		var v4, v6 []net.IPNet
+		AppendEgressPolicyRange(e, e.Range, &v4, &v6)
+		return egressCIDRs{v4: v4, v6: v6}
+	}
+	meshOf := func(e schema.Egress, routers map[string]struct{}) egressCIDRs {
+		if e.ID != "" {
+			if c, ok := meshCache[e.ID]; ok {
+				return c
+			}
+		}
+		m4, m6 := meshNetsForRouterIDs(routers, targetID)
+		return egressCIDRs{v4: m4, v6: m6}
+	}
 	for _, acl := range policies {
 		srcEgresses := getEgressesFromPolicyTags(acl.Src, targetnode.Network)
 		dstEgresses := getEgressesFromPolicyTags(acl.Dst, targetnode.Network)
 		if len(srcEgresses) == 0 || len(dstEgresses) == 0 {
 			continue
 		}
-		srcRouted := targetNodeRoutesAnyEgress(targetnode, srcEgresses)
-		dstRouted := targetNodeRoutesAnyEgress(targetnode, dstEgresses)
 		// A node only needs a rule for this policy when it actually sits on the
 		// packet path. For both Uni (src -> dst) and Bi traffic, that means
 		// either it routes the src-egress (LAN behind it is the source) or it
 		// routes the dst-egress (LAN behind it is the destination). The Bi-only
 		// reverse leg is appended after the forward leg below.
-		if !srcRouted && !dstRouted {
+		if !targetNodeRoutesAnyEgress(targetnode, srcEgresses) && !targetNodeRoutesAnyEgress(targetnode, dstEgresses) {
 			continue
 		}
-		origSrcIP4, origSrcIP6 := getSelectedEgressIPNets(acl.Src)
-		if len(origSrcIP4) == 0 && len(origSrcIP6) == 0 {
-			origSrcIP4, origSrcIP6 = getEgressCIDRs(srcEgresses)
-		}
-		dstIP4, dstIP6 := getSelectedEgressIPNets(acl.Dst)
-		if len(dstIP4) == 0 && len(dstIP6) == 0 {
-			dstIP4, dstIP6 = getEgressCIDRs(dstEgresses)
-		}
-		srcNat := egressListHasNAT(srcEgresses)
-		dstNat := egressListHasNAT(dstEgresses)
+		selSrc4, selSrc6 := getSelectedEgressIPNets(acl.Src)
+		selDst4, selDst6 := getSelectedEgressIPNets(acl.Dst)
 
-		fwdSrcIP4 := append([]net.IPNet(nil), origSrcIP4...)
-		fwdSrcIP6 := append([]net.IPNet(nil), origSrcIP6...)
-		if dstRouted && !srcRouted && srcNat {
-			m4, m6 := meshNetsForEgressRouters(srcEgresses, targetID)
-			if len(m4) > 0 || len(m6) > 0 {
-				fwdSrcIP4, fwdSrcIP6 = m4, m6
-			}
-		}
+		seenFwd4 := make(map[string]struct{})
+		seenFwd6 := make(map[string]struct{})
+		seenRev4 := make(map[string]struct{})
+		seenRev6 := make(map[string]struct{})
+		var fwd4, fwd6, rev4, rev6 []struct{ Src, Dst net.IPNet }
 
-		fwdSrcIP4 = UniqueIPNetList(fwdSrcIP4)
-		fwdSrcIP6 = UniqueIPNetList(fwdSrcIP6)
-		dstIP4 = UniqueIPNetList(dstIP4)
-		dstIP6 = UniqueIPNetList(dstIP6)
-
-		if len(fwdSrcIP4) == 0 && len(fwdSrcIP6) == 0 {
-			continue
-		}
-		if len(dstIP4) == 0 && len(dstIP6) == 0 {
-			continue
-		}
-
-		v4pairs := crossSiteEgressIPNetPairs(fwdSrcIP4, dstIP4)
-		v6pairs := crossSiteEgressIPNetPairs(fwdSrcIP6, dstIP6)
-		if len(v4pairs) == 0 && len(v6pairs) == 0 {
-			continue
-		}
-
-		appendEgressSiteToSiteRules(rules, acl, acl.AllowedDirection, v4pairs, v6pairs, false)
-
-		if acl.AllowedDirection == models.TrafficDirectionBi {
-			revSrcIP4 := append([]net.IPNet(nil), dstIP4...)
-			revSrcIP6 := append([]net.IPNet(nil), dstIP6...)
-			if srcRouted && !dstRouted && dstNat {
-				m4, m6 := meshNetsForEgressRouters(dstEgresses, targetID)
-				if len(m4) > 0 || len(m6) > 0 {
-					revSrcIP4, revSrcIP6 = m4, m6
+		for _, srcE := range srcEgresses {
+			srcRouters := routersOf(srcE)
+			_, srcHere := srcRouters[targetID]
+			for _, dstE := range dstEgresses {
+				dstRouters := routersOf(dstE)
+				_, dstHere := dstRouters[targetID]
+				if !egressPairLeavesNode(srcE, dstE, srcRouters, dstRouters, targetID) {
+					continue
 				}
-			}
-			revDst4 := append([]net.IPNet(nil), origSrcIP4...)
-			revDst6 := append([]net.IPNet(nil), origSrcIP6...)
-			revSrcIP4 = UniqueIPNetList(revSrcIP4)
-			revSrcIP6 = UniqueIPNetList(revSrcIP6)
-			revDst4 = UniqueIPNetList(revDst4)
-			revDst6 = UniqueIPNetList(revDst6)
+				src4, src6 := egressSideCIDRs(rangesOf(srcE), selSrc4, selSrc6)
+				dst4, dst6 := egressSideCIDRs(rangesOf(dstE), selDst4, selDst6)
 
-			revV4 := crossSiteEgressIPNetPairs(revSrcIP4, revDst4)
-			revV6 := crossSiteEgressIPNetPairs(revSrcIP6, revDst6)
-			if len(revV4) == 0 && len(revV6) == 0 {
-				continue
+				// On the dst router, a NATed src egress arrives as the src
+				// router's mesh address rather than the LAN range.
+				fwdSrc4, fwdSrc6 := src4, src6
+				if !srcHere && dstHere && srcE.Nat {
+					if mesh := meshOf(srcE, srcRouters); len(mesh.v4) > 0 || len(mesh.v6) > 0 {
+						fwdSrc4, fwdSrc6 = mesh.v4, mesh.v6
+					}
+				}
+				fwd4 = appendUniqueIPNetPairs(fwd4, crossSiteEgressIPNetPairs(fwdSrc4, dst4), seenFwd4)
+				fwd6 = appendUniqueIPNetPairs(fwd6, crossSiteEgressIPNetPairs(fwdSrc6, dst6), seenFwd6)
+
+				if acl.AllowedDirection != schema.TrafficDirectionBi {
+					continue
+				}
+				revSrc4, revSrc6 := dst4, dst6
+				if srcHere && !dstHere && dstE.Nat {
+					if mesh := meshOf(dstE, dstRouters); len(mesh.v4) > 0 || len(mesh.v6) > 0 {
+						revSrc4, revSrc6 = mesh.v4, mesh.v6
+					}
+				}
+				// Reverse destinations stay the original LAN / selected IPs.
+				// The forward NAT substitution must not leak into this leg.
+				rev4 = appendUniqueIPNetPairs(rev4, crossSiteEgressIPNetPairs(revSrc4, src4), seenRev4)
+				rev6 = appendUniqueIPNetPairs(rev6, crossSiteEgressIPNetPairs(revSrc6, src6), seenRev6)
 			}
-			appendEgressSiteToSiteRules(rules, acl, models.TrafficDirectionUni, revV4, revV6, true)
+		}
+
+		if len(fwd4) == 0 && len(fwd6) == 0 && len(rev4) == 0 && len(rev6) == 0 {
+			continue
+		}
+		appendEgressSiteToSiteRules(rules, acl, acl.AllowedDirection, fwd4, fwd6, false)
+		if acl.AllowedDirection == schema.TrafficDirectionBi {
+			appendEgressSiteToSiteRules(rules, acl, schema.TrafficDirectionUni, rev4, rev6, true)
 		}
 	}
 	return rules
-}
-
-func getEgressCIDRs(egresses []schema.Egress) (ip4 []net.IPNet, ip6 []net.IPNet) {
-	for _, e := range egresses {
-		if !e.Status {
-			continue
-		}
-		AppendEgressPolicyRange(e, e.Range, &ip4, &ip6)
-	}
-	return
 }
 
 // AppendEgressPolicyRange appends CIDRs for ACL/firewall from an egress.
@@ -731,15 +873,6 @@ func appendParsedCIDRToFamilies(cidrStr string, v4, v6 *[]net.IPNet) {
 	} else {
 		*v6 = append(*v6, *cidr)
 	}
-}
-
-func egressListHasNAT(egresses []schema.Egress) bool {
-	for _, e := range egresses {
-		if e.Nat {
-			return true
-		}
-	}
-	return false
 }
 
 func meshNetsForEgressRouters(egresses []schema.Egress, excludeNodeID string) (ip4 []net.IPNet, ip6 []net.IPNet) {
@@ -784,7 +917,7 @@ func GetFwRulesOnIngressGateway(ctx context.Context, node models.Node) (rules []
 			return string(rules[i].DstIP.IP.To16()) < string(rules[j].DstIP.IP.To16())
 		})
 	}()
-	defaultDevicePolicy, _ := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), models.DevicePolicy)
+	defaultDevicePolicy, _ := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), schema.DevicePolicy)
 	meshNodes, _ := GetNetworkNodes(ctx, node.Network)
 	nodes := append(meshNodes, GetStaticNodesByNetwork(ctx, schema.NetworkID(node.Network), true)...)
 	rules = GetFwRulesForUserNodesOnGw(ctx, node, nodes)
@@ -883,14 +1016,14 @@ func GetFwRulesOnIngressGateway(ctx context.Context, node models.Node) (rules []
 func meshToPeerOverlayFwRules(node, peer models.Node) (rules []models.FwRule) {
 	if peer.Address.IP != nil && node.NetworkRange.IP != nil {
 		rules = append(rules, models.FwRule{
-			AllowedProtocol: models.ALL,
+			AllowedProtocol: schema.ALL,
 			AllowedPorts:    []string{},
 			Allow:           true,
 			DstIP:           peer.AddressIPNet4(),
 			SrcIP:           node.NetworkRange,
 		})
 		rules = append(rules, models.FwRule{
-			AllowedProtocol: models.ALL,
+			AllowedProtocol: schema.ALL,
 			AllowedPorts:    []string{},
 			Allow:           true,
 			DstIP:           node.NetworkRange,
@@ -899,14 +1032,14 @@ func meshToPeerOverlayFwRules(node, peer models.Node) (rules []models.FwRule) {
 	}
 	if peer.Address6.IP != nil && node.NetworkRange6.IP != nil {
 		rules = append(rules, models.FwRule{
-			AllowedProtocol: models.ALL,
+			AllowedProtocol: schema.ALL,
 			AllowedPorts:    []string{},
 			Allow:           true,
 			DstIP:           peer.AddressIPNet6(),
 			SrcIP:           node.NetworkRange6,
 		})
 		rules = append(rules, models.FwRule{
-			AllowedProtocol: models.ALL,
+			AllowedProtocol: schema.ALL,
 			AllowedPorts:    []string{},
 			Allow:           true,
 			DstIP:           node.NetworkRange6,
@@ -933,7 +1066,7 @@ func prepareDevicePolicies(ctx context.Context, policies []models.Acl) []prepare
 		src := ConvAclTagToValueMap(policy.Src)
 		dst := ConvAclTagToValueMap(policy.Dst)
 		for _, dstI := range policy.Dst {
-			if dstI.ID != models.EgressID {
+			if dstI.ID != schema.EgressID {
 				continue
 			}
 			e := schema.Egress{ID: dstI.Value}
@@ -1084,7 +1217,7 @@ func appendStaticPeerFwRules(gw models.Node, nodes []models.Node, policies []pre
 				// policy such as gateways -> all resources matches each pair in one
 				// orientation only, and skipping it drops the pair entirely.
 				key := policy.acl.ID + "|" + srcKey + ">" + dstKey
-				if policy.acl.AllowedDirection == models.TrafficDirectionBi {
+				if policy.acl.AllowedDirection == schema.TrafficDirectionBi {
 					lo, hi := srcKey, dstKey
 					if lo > hi {
 						lo, hi = hi, lo
@@ -1126,7 +1259,7 @@ func extclientAllowed(policies []preparedDevicePolicy, ec models.ExtClient, peer
 		if policySideMatch(srcKeys, policy.src, policy.srcAll) && policySideMatch(dstKeys, policy.dst, policy.dstAll) {
 			return true
 		}
-		if policy.acl.AllowedDirection == models.TrafficDirectionBi &&
+		if policy.acl.AllowedDirection == schema.TrafficDirectionBi &&
 			policySideMatch(dstKeys, policy.src, policy.srcAll) && policySideMatch(srcKeys, policy.dst, policy.dstAll) {
 			return true
 		}
@@ -1158,15 +1291,15 @@ func appendExtClientBlanketFwRules(rules []models.FwRule, gw, nodeI models.Node)
 	if nodeI.Address.IP != nil && gw.NetworkRange.IP != nil {
 		client := net.IPNet{IP: nodeI.Address.IP, Mask: net.CIDRMask(32, 32)}
 		rules = append(rules,
-			models.FwRule{SrcIP: client, DstIP: gw.NetworkRange, AllowedProtocol: models.ALL, Allow: true},
-			models.FwRule{SrcIP: gw.NetworkRange, DstIP: client, AllowedProtocol: models.ALL, Allow: true},
+			models.FwRule{SrcIP: client, DstIP: gw.NetworkRange, AllowedProtocol: schema.ALL, Allow: true},
+			models.FwRule{SrcIP: gw.NetworkRange, DstIP: client, AllowedProtocol: schema.ALL, Allow: true},
 		)
 	}
 	if nodeI.Address6.IP != nil && gw.NetworkRange6.IP != nil {
 		client := net.IPNet{IP: nodeI.Address6.IP, Mask: net.CIDRMask(128, 128)}
 		rules = append(rules,
-			models.FwRule{SrcIP: client, DstIP: gw.NetworkRange6, AllowedProtocol: models.ALL, Allow: true},
-			models.FwRule{SrcIP: gw.NetworkRange6, DstIP: client, AllowedProtocol: models.ALL, Allow: true},
+			models.FwRule{SrcIP: client, DstIP: gw.NetworkRange6, AllowedProtocol: schema.ALL, Allow: true},
+			models.FwRule{SrcIP: gw.NetworkRange6, DstIP: client, AllowedProtocol: schema.ALL, Allow: true},
 		)
 	}
 	return rules
@@ -1186,7 +1319,7 @@ func getFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 					IP:   peer.Address.IP,
 					Mask: net.CIDRMask(32, 32),
 				},
-				AllowedProtocol: models.ALL,
+				AllowedProtocol: schema.ALL,
 				Allow:           true,
 			})
 		}
@@ -1204,7 +1337,7 @@ func getFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 				Allow: true,
 			})
 		}
-		if policy.AllowedDirection == models.TrafficDirectionBi {
+		if policy.AllowedDirection == schema.TrafficDirectionBi {
 			if node.Address.IP != nil && peer.Address.IP != nil {
 				rules = append(rules, models.FwRule{
 					SrcIP: net.IPNet{
@@ -1295,7 +1428,7 @@ func getFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 		// add egress range rules
 		selectedIP4, selectedIP6 := getSelectedEgressIPNets(policy.Dst)
 		for _, dstI := range policy.Dst {
-			if dstI.ID == models.EgressID {
+			if dstI.ID == schema.EgressID {
 
 				e := schema.Egress{ID: dstI.Value}
 				err := e.Get(db.WithContext(context.TODO()))
@@ -1467,8 +1600,8 @@ func GetAclRulesForNode(ctx context.Context, g *PeerGraph, targetnodeI *models.N
 	if IsNodeAllowedToCommunicateWithAllRsrcs(ctx, targetnode) {
 		aclRule := models.AclRule{
 			ID:              fmt.Sprintf("%s-all-allowed-node-rule", targetnode.ID.String()),
-			AllowedProtocol: models.ALL,
-			Direction:       models.TrafficDirectionBi,
+			AllowedProtocol: schema.ALL,
+			Direction:       schema.TrafficDirectionBi,
 			Allowed:         true,
 			Dst:             []net.IPNet{targetnode.AddressIPNet4()},
 			Dst6:            []net.IPNet{targetnode.AddressIPNet6()},
@@ -1553,7 +1686,7 @@ func GetAclRulesForNode(ctx context.Context, g *PeerGraph, targetnodeI *models.N
 		// srcTags lets the existing taggedNodes[NodeID] / GetNodeByID(NodeID)
 		// resolution add their mesh AddressIPNet4/6 to the rule's IPList.
 		for _, src := range acl.Src {
-			if src.ID != models.EgressID {
+			if src.ID != schema.EgressID {
 				continue
 			}
 			e, err := getEgressByID(src.Value)
@@ -1611,7 +1744,7 @@ func GetAclRulesForNode(ctx context.Context, g *PeerGraph, targetnodeI *models.N
 				}
 				break
 			}
-			if dst.ID == models.EgressID {
+			if dst.ID == schema.EgressID {
 				e, err := getEgressByID(dst.Value)
 				if err == nil && e.Status && len(e.Nodes) > 0 {
 					nodeOwnsEgress := false
@@ -1671,7 +1804,7 @@ func GetAclRulesForNode(ctx context.Context, g *PeerGraph, targetnodeI *models.N
 			aclRule.Dst6 = append(aclRule.Dst6, egressRanges6...)
 		}
 		for nodeTag := range targetNodeTags {
-			if acl.AllowedDirection == models.TrafficDirectionBi {
+			if acl.AllowedDirection == schema.TrafficDirectionBi {
 				var existsInSrcTag bool
 				var existsInDstTag bool
 
@@ -1839,8 +1972,8 @@ func GetEgressDefaultAllowAllFwRule(node models.Node) (models.AclRule, bool) {
 	}
 	rule := models.AclRule{
 		ID:              fmt.Sprintf("%s-egress-all-rsrc-mesh", node.ID.String()),
-		AllowedProtocol: models.ALL,
-		Direction:       models.TrafficDirectionBi,
+		AllowedProtocol: schema.ALL,
+		Direction:       schema.TrafficDirectionBi,
 		Allowed:         true,
 	}
 	if node.NetworkRange.IP != nil {
@@ -1858,6 +1991,223 @@ func GetEgressDefaultAllowAllFwRule(node models.Node) (models.AclRule, bool) {
 	return rule, true
 }
 
+type egressIPPair struct {
+	src, dst net.IPNet
+	anyDst   bool
+}
+
+func aclRuleScopeKey(r models.AclRule) string {
+	ports := append([]string(nil), r.AllowedPorts...)
+	sort.Strings(ports)
+	return fmt.Sprintf("%s|%s|%d", r.AllowedProtocol, strings.Join(ports, ","), r.Direction)
+}
+
+func collectNewEgressPairs(srcs, dsts []net.IPNet, prefix string, seen map[string]struct{}) []egressIPPair {
+	if len(srcs) == 0 {
+		return nil
+	}
+	anyDst := len(dsts) == 0
+	dstUse := dsts
+	if anyDst {
+		dstUse = []net.IPNet{{}}
+	}
+	kept := make([]egressIPPair, 0, len(srcs)*len(dstUse))
+	for _, src := range srcs {
+		for _, dst := range dstUse {
+			dstKey := "*"
+			if !anyDst {
+				dstKey = dst.String()
+			}
+			key := prefix + src.String() + ">" + dstKey
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			kept = append(kept, egressIPPair{src: src, dst: dst, anyDst: anyDst})
+		}
+	}
+	return kept
+}
+
+// rectangularEgressPairs reports whether pairs are a full src × dst product.
+// An empty pair list is a rectangle with no addresses. A hole (one source
+// missing a destination another source still has) is not.
+func rectangularEgressPairs(pairs []egressIPPair) (srcs, dsts []net.IPNet, ok bool) {
+	if len(pairs) == 0 {
+		return nil, nil, true
+	}
+	srcSet := make(map[string]net.IPNet)
+	dstSet := make(map[string]net.IPNet)
+	perSrc := make(map[string]int)
+	anyDst := pairs[0].anyDst
+	for _, p := range pairs {
+		if p.anyDst != anyDst {
+			return nil, nil, false
+		}
+		srcSet[p.src.String()] = p.src
+		if anyDst {
+			dstSet["*"] = net.IPNet{}
+		} else {
+			dstSet[p.dst.String()] = p.dst
+		}
+		perSrc[p.src.String()]++
+	}
+	nDst := len(dstSet)
+	if len(pairs) != len(srcSet)*nDst {
+		return nil, nil, false
+	}
+	for _, n := range perSrc {
+		if n != nDst {
+			return nil, nil, false
+		}
+	}
+	srcs = make([]net.IPNet, 0, len(srcSet))
+	for _, n := range srcSet {
+		srcs = append(srcs, n)
+	}
+	sortIPNets(srcs)
+	if anyDst {
+		return srcs, nil, true
+	}
+	dsts = make([]net.IPNet, 0, len(dstSet))
+	for _, n := range dstSet {
+		dsts = append(dsts, n)
+	}
+	sortIPNets(dsts)
+	return srcs, dsts, true
+}
+
+func egressPairsBySrc(pairs []egressIPPair) []egressIPPairGroup {
+	order := make([]string, 0)
+	groups := make(map[string]*egressIPPairGroup)
+	for _, p := range pairs {
+		k := p.src.String()
+		g, ok := groups[k]
+		if !ok {
+			g = &egressIPPairGroup{src: p.src, anyDst: p.anyDst}
+			groups[k] = g
+			order = append(order, k)
+		}
+		if !p.anyDst {
+			g.dsts = append(g.dsts, p.dst)
+		}
+	}
+	out := make([]egressIPPairGroup, 0, len(order))
+	for _, k := range order {
+		g := groups[k]
+		sortIPNets(g.dsts)
+		out = append(out, *g)
+	}
+	return out
+}
+
+type egressIPPairGroup struct {
+	src    net.IPNet
+	dsts   []net.IPNet
+	anyDst bool
+}
+
+// dedupeEgressAclRules drops (src, dst, proto, ports, direction) tuples that
+// an earlier rule already covers. The client expands each rule as IPList × Dst,
+// so overlapping policies otherwise install the same iptables ACCEPT twice.
+// A reversed tuple is a different pair and is kept.
+func dedupeEgressAclRules(in map[string]models.AclRule) map[string]models.AclRule {
+	if len(in) < 2 {
+		return in
+	}
+	ids := make([]string, 0, len(in))
+	for id := range in {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	seen := make(map[string]struct{})
+	out := make(map[string]models.AclRule, len(in))
+	for _, id := range ids {
+		rule := in[id]
+		scope := aclRuleScopeKey(rule)
+		v4 := collectNewEgressPairs(rule.IPList, rule.Dst, scope+"|4|", seen)
+		v6 := collectNewEgressPairs(rule.IP6List, rule.Dst6, scope+"|6|", seen)
+		if len(v4) == 0 && len(v6) == 0 {
+			continue
+		}
+		v4Src, v4Dst, v4OK := rectangularEgressPairs(v4)
+		v6Src, v6Dst, v6OK := rectangularEgressPairs(v6)
+		if v4OK && v6OK {
+			rule.IPList, rule.Dst = v4Src, v4Dst
+			rule.IP6List, rule.Dst6 = v6Src, v6Dst
+			out[rule.ID] = rule
+			continue
+		}
+		for _, extra := range splitNonRectangularEgressRule(rule, v4, v4OK, v6, v6OK) {
+			out[extra.ID] = extra
+		}
+	}
+	return out
+}
+
+func splitNonRectangularEgressRule(rule models.AclRule, v4 []egressIPPair, v4OK bool, v6 []egressIPPair, v6OK bool) []models.AclRule {
+	var rules []models.AclRule
+	base := rule
+	base.IPList, base.Dst, base.IP6List, base.Dst6 = nil, nil, nil, nil
+	usedBase := false
+	take := func(src4, dst4, src6, dst6 []net.IPNet) {
+		r := base
+		r.IPList, r.Dst, r.IP6List, r.Dst6 = src4, dst4, src6, dst6
+		if !usedBase {
+			usedBase = true
+			rules = append(rules, r)
+			return
+		}
+		r.ID = fmt.Sprintf("%s#dedup%d", rule.ID, len(rules))
+		rules = append(rules, r)
+	}
+	if v4OK && v6OK {
+		return nil
+	}
+	if v4OK {
+		v4Src, v4Dst, _ := rectangularEgressPairs(v4)
+		if len(v6) == 0 {
+			take(v4Src, v4Dst, nil, nil)
+			return rules
+		}
+		for i, g := range egressPairsBySrc(v6) {
+			var dst6 []net.IPNet
+			if !g.anyDst {
+				dst6 = g.dsts
+			}
+			if i == 0 {
+				take(v4Src, v4Dst, []net.IPNet{g.src}, dst6)
+				continue
+			}
+			take(nil, nil, []net.IPNet{g.src}, dst6)
+		}
+		return rules
+	}
+	v6Src, v6Dst, _ := rectangularEgressPairs(v6)
+	groups := egressPairsBySrc(v4)
+	for i, g := range groups {
+		var dst4 []net.IPNet
+		if !g.anyDst {
+			dst4 = g.dsts
+		}
+		if i == 0 && v6OK {
+			take([]net.IPNet{g.src}, dst4, v6Src, v6Dst)
+			continue
+		}
+		take([]net.IPNet{g.src}, dst4, nil, nil)
+	}
+	if !v6OK && len(v6) > 0 {
+		for _, g := range egressPairsBySrc(v6) {
+			var dst6 []net.IPNet
+			if !g.anyDst {
+				dst6 = g.dsts
+			}
+			take(nil, nil, []net.IPNet{g.src}, dst6)
+		}
+	}
+	return rules
+}
+
 func GetEgressRulesForNode(ctx context.Context, targetnode models.Node) (rules map[string]models.AclRule) {
 	rules = make(map[string]models.AclRule)
 	taggedNodes := GetTagMapWithNodesByNetwork(ctx, schema.NetworkID(targetnode.Network), true)
@@ -1865,6 +2215,11 @@ func GetEgressRulesForNode(ctx context.Context, targetnode models.Node) (rules m
 	defer func() {
 		rules = GetEgressUserRulesForNode(ctx, &targetnode, rules)
 		rules = GetUserDeviceEgressRulesForNode(ctx, &targetnode, networkNodes, rules)
+		// Policies overlap (All Nodes plus a narrower device policy). The client
+		// installs IPList × Dst as separate iptables rules, so drop a pair that
+		// an earlier rule already covers. Reverse pairs stay: their src and dst
+		// are swapped.
+		rules = dedupeEgressAclRules(rules)
 	}()
 
 	acls := getNetworkAccessDevicePolicies(ctx, schema.NetworkID(targetnode.Network))
@@ -1885,7 +2240,7 @@ func GetEgressRulesForNode(ctx context.Context, targetnode models.Node) (rules m
 		if !egI.Status {
 			continue
 		}
-		if _, ok := egI.Nodes[targetnode.ID.String()]; ok {
+		if nodeRoutesEgress(&targetnode, &egI) {
 			egressIDMap[egI.ID] = egI
 		} else {
 			remoteEgresses[egI.ID] = egI
@@ -1956,7 +2311,7 @@ func GetEgressRulesForNode(ctx context.Context, targetnode models.Node) (rules m
 			// (egress IPs/range -> src devices) emitted as a separate AclRule, because the
 			// downstream firewall generator pairs IPList x Dst rather than expanding the
 			// Bi direction into both legs.
-			if acl.AllowedDirection == models.TrafficDirectionBi &&
+			if acl.AllowedDirection == schema.TrafficDirectionBi &&
 				(len(aclRule.Dst) > 0 || len(aclRule.Dst6) > 0) {
 				revID := acl.ID + egressSiteACLReverseSuffix
 				rules[revID] = models.AclRule{
@@ -2109,7 +2464,7 @@ func appendExtClientRemoteEgressFwdRules(
 		}
 		out[ruleID] = aclRule
 
-		if acl.AllowedDirection == models.TrafficDirectionBi &&
+		if acl.AllowedDirection == schema.TrafficDirectionBi &&
 			(len(aclRule.Dst) > 0 || len(aclRule.Dst6) > 0) {
 			revID := ruleID + egressSiteACLReverseSuffix
 			out[revID] = models.AclRule{
@@ -2162,7 +2517,7 @@ func appendDeviceRemoteEgressFwdRules(
 		}
 		srcTags := ConvAclTagToValueMap(acl.Src)
 		_, srcAll := srcTags["*"]
-		dst4, dst6 := computeEgressDstsForAcl(targetnode.ID.String(), acl, remoteEgresses)
+		dst4, dst6 := computeEgressDstsForAcl(&targetnode, acl, remoteEgresses)
 		if len(dst4) == 0 && len(dst6) == 0 {
 			continue
 		}
@@ -2197,7 +2552,7 @@ func appendDeviceRemoteEgressFwdRules(
 		}
 		out[ruleID] = aclRule
 
-		if acl.AllowedDirection == models.TrafficDirectionBi &&
+		if acl.AllowedDirection == schema.TrafficDirectionBi &&
 			(len(aclRule.Dst) > 0 || len(aclRule.Dst6) > 0) {
 			revID := ruleID + egressSiteACLReverseSuffix
 			out[revID] = models.AclRule{
@@ -2268,7 +2623,7 @@ func getExtClientEgressFwRulesOnIngressGw(ctx context.Context, node models.Node)
 		}
 		srcTags := ConvAclTagToValueMap(acl.Src)
 		_, srcAll := srcTags["*"]
-		dst4, dst6 := computeEgressDstsForAcl(node.ID.String(), acl, egByID)
+		dst4, dst6 := computeEgressDstsForAcl(&node, acl, egByID)
 		if len(dst4) == 0 && len(dst6) == 0 {
 			continue
 		}
@@ -2333,7 +2688,7 @@ func getDeviceEgressFwRulesOnIngressGw(ctx context.Context, node models.Node) (r
 		}
 		srcTags := ConvAclTagToValueMap(acl.Src)
 		_, srcAll := srcTags["*"]
-		dst4, dst6 := computeEgressDstsForAcl(node.ID.String(), acl, egByID)
+		dst4, dst6 := computeEgressDstsForAcl(&node, acl, egByID)
 		if len(dst4) == 0 && len(dst6) == 0 {
 			continue
 		}
@@ -2382,7 +2737,7 @@ func appendRelayedEgressFwdRules(
 		if !acl.Enabled {
 			continue
 		}
-		dst4, dst6 := computeEgressDstsForAcl(targetnode.ID.String(), acl, relayedEgresses)
+		dst4, dst6 := computeEgressDstsForAcl(&targetnode, acl, relayedEgresses)
 		if len(dst4) == 0 && len(dst6) == 0 {
 			continue
 		}
@@ -2403,7 +2758,7 @@ func appendRelayedEgressFwdRules(
 			Dst6:            UniqueIPNetList(dst6),
 		}
 		out[ruleID] = aclRule
-		if acl.AllowedDirection == models.TrafficDirectionBi &&
+		if acl.AllowedDirection == schema.TrafficDirectionBi &&
 			(len(aclRule.Dst) > 0 || len(aclRule.Dst6) > 0) {
 			revID := ruleID + egressSiteACLReverseSuffix
 			out[revID] = models.AclRule{
@@ -2484,7 +2839,7 @@ func appendAutoRelayPeerAclRules(
 			Dst6:            UniqueIPNetList(dst6),
 		}
 		out[ruleID] = aclRule
-		if acl.AllowedDirection == models.TrafficDirectionBi &&
+		if acl.AllowedDirection == schema.TrafficDirectionBi &&
 			(len(aclRule.Dst) > 0 || len(aclRule.Dst6) > 0) {
 			revID := ruleID + egressSiteACLReverseSuffix
 			out[revID] = models.AclRule{
@@ -2516,7 +2871,7 @@ func getRelayedEgressFwRulesOnGw(ctx context.Context, node models.Node, relayedE
 		if !acl.Enabled {
 			continue
 		}
-		dst4, dst6 := computeEgressDstsForAcl(node.ID.String(), acl, relayedEgresses)
+		dst4, dst6 := computeEgressDstsForAcl(&node, acl, relayedEgresses)
 		if len(dst4) == 0 && len(dst6) == 0 {
 			continue
 		}
@@ -2559,8 +2914,8 @@ func getDefaultRelayedEgressFwRulesOnGw(ctx context.Context, node models.Node, r
 		return
 	}
 	allowAll := models.Acl{
-		Proto:            models.ALL,
-		AllowedDirection: models.TrafficDirectionBi,
+		Proto:            schema.ALL,
+		AllowedDirection: schema.TrafficDirectionBi,
 	}
 	resources := GetTagMapWithNodesByNetwork(ctx, schema.NetworkID(node.Network), true)[models.TagID("*")]
 	for _, srcNode := range resources {
@@ -2772,13 +3127,14 @@ var NodesAutoRelayedViaGateway = func(ctx context.Context, gw models.Node, netwo
 }
 
 // computeEgressDstsForAcl returns the IPv4 and IPv6 destination CIDRs an acl
-// grants access to across egByID, viewed from `nodeID`'s perspective: the
+// grants access to across egByID, viewed from node's perspective: the
 // destination address a source on this node sees depends on whether the node
-// owns the egress (use Range) or not (prefer VirtualRange when set). Selected
+// owns the egress (use Range) or not (prefer VirtualRange when set). Ownership
+// is e.Nodes or a matching e.Tags entry. Selected
 // egress IPs (NetmakerIPAclID entries in acl.Dst) take precedence over the
 // egress range, and domain answers take precedence over Range when configured.
 func computeEgressDstsForAcl(
-	nodeID string,
+	node *models.Node,
 	acl models.Acl,
 	egByID map[string]schema.Egress,
 ) (dst4, dst6 []net.IPNet) {
@@ -2808,10 +3164,7 @@ func computeEgressDstsForAcl(
 			}
 			continue
 		}
-		nodeOwnsEgress := false
-		if _, ok := egI.Nodes[nodeID]; ok {
-			nodeOwnsEgress = true
-		}
+		nodeOwnsEgress := nodeRoutesEgress(node, &egI)
 		egressRange := egI.Range
 		if !nodeOwnsEgress && egI.VirtualRange != "" {
 			egressRange = egI.VirtualRange
@@ -2848,7 +3201,7 @@ func emitEgressFwRulesForSrc(acl models.Acl, src4, src6 net.IPNet, dst4, dst6 []
 			})
 		}
 	}
-	if acl.AllowedDirection != models.TrafficDirectionBi {
+	if acl.AllowedDirection != schema.TrafficDirectionBi {
 		return
 	}
 	if src4.IP != nil {
@@ -2963,9 +3316,9 @@ func GetAclRuleForInetGw(targetnode models.Node) (rules map[string]models.AclRul
 	if targetnode.IsInternetGateway || NodeIsInternetEgressRouter(ctx, targetnode.ID.String(), targetnode.Network) {
 		aclRule := models.AclRule{
 			ID:              fmt.Sprintf("%s-inet-gw-internal-rule", targetnode.ID.String()),
-			AllowedProtocol: models.ALL,
+			AllowedProtocol: schema.ALL,
 			AllowedPorts:    []string{},
-			Direction:       models.TrafficDirectionBi,
+			Direction:       schema.TrafficDirectionBi,
 			Allowed:         true,
 		}
 		// Enumerate the resources instead of the mesh range: the range covers
@@ -3100,7 +3453,7 @@ func NormalizeAndValidateAclEgressIPs(acl *models.Acl) error {
 	}
 	egressCIDRs := []*net.IPNet{}
 	for _, dst := range acl.Dst {
-		if dst.ID != models.EgressID || dst.Value == "*" {
+		if dst.ID != schema.EgressID || dst.Value == "*" {
 			continue
 		}
 		e, err := getEgressByID(dst.Value)
@@ -3114,7 +3467,7 @@ func NormalizeAndValidateAclEgressIPs(acl *models.Acl) error {
 		egressCIDRs = append(egressCIDRs, cidrs...)
 	}
 	for i := range acl.Dst {
-		if acl.Dst[i].ID != models.NetmakerIPAclID {
+		if acl.Dst[i].ID != schema.NetmakerIPAclID {
 			continue
 		}
 		if len(egressCIDRs) == 0 {
@@ -3142,7 +3495,7 @@ func NormalizeAndValidateAclEgressIPs(acl *models.Acl) error {
 	}
 	srcEgressCIDRs := []*net.IPNet{}
 	for _, src := range acl.Src {
-		if src.ID != models.EgressID || src.Value == "*" {
+		if src.ID != schema.EgressID || src.Value == "*" {
 			continue
 		}
 		e, err := getEgressByID(src.Value)
@@ -3156,7 +3509,7 @@ func NormalizeAndValidateAclEgressIPs(acl *models.Acl) error {
 		srcEgressCIDRs = append(srcEgressCIDRs, cidrs...)
 	}
 	for i := range acl.Src {
-		if acl.Src[i].ID != models.NetmakerIPAclID {
+		if acl.Src[i].ID != schema.NetmakerIPAclID {
 			continue
 		}
 		if len(srcEgressCIDRs) == 0 {
@@ -3187,7 +3540,7 @@ func NormalizeAndValidateAclEgressIPs(acl *models.Acl) error {
 
 func getSelectedEgressIPNets(dstTags []models.AclPolicyTag) (dst4, dst6 []net.IPNet) {
 	for _, dst := range dstTags {
-		if dst.ID != models.NetmakerIPAclID {
+		if dst.ID != schema.NetmakerIPAclID {
 			continue
 		}
 		normalized, err := NormalizeIPOrCIDR(dst.Value)
@@ -3216,7 +3569,7 @@ func validateCENetworkAclProtoAndPorts(acl models.Acl) error {
 	if acl.ServiceType != "" && acl.ServiceType != models.Any {
 		return errors.New("custom protocol and port policies are not allowed on CE")
 	}
-	if acl.Proto != "" && acl.Proto != models.ALL {
+	if acl.Proto != "" && acl.Proto != schema.ALL {
 		return errors.New("custom protocols are not allowed on CE")
 	}
 	if len(acl.Port) > 0 {
@@ -3227,8 +3580,8 @@ func validateCENetworkAclProtoAndPorts(acl models.Acl) error {
 
 func checkIfAclTagisValid(ctx context.Context, a models.Acl, t models.AclPolicyTag, isSrc bool) (err error) {
 	switch t.ID {
-	case models.NodeID:
-		if a.RuleType == models.UserPolicy && isSrc {
+	case schema.NodeID:
+		if a.RuleType == schema.UserPolicy && isSrc {
 			return errors.New("user policy source mismatch")
 		}
 		_, nodeErr := GetNodeByID(t.Value)
@@ -3238,7 +3591,7 @@ func checkIfAclTagisValid(ctx context.Context, a models.Acl, t models.AclPolicyT
 				return errors.New("invalid node " + t.Value)
 			}
 		}
-	case models.EgressID, models.EgressRange:
+	case schema.EgressID, schema.EgressRange:
 		e := schema.Egress{
 			ID: t.Value,
 		}
@@ -3246,13 +3599,13 @@ func checkIfAclTagisValid(ctx context.Context, a models.Acl, t models.AclPolicyT
 		if err != nil {
 			return errors.New("invalid egress")
 		}
-	case models.NetmakerIPAclID:
+	case schema.NetmakerIPAclID:
 		_, err := NormalizeIPOrCIDR(t.Value)
 		if err != nil {
 			return err
 		}
-	case models.UserAclID:
-		if a.RuleType == models.DevicePolicy {
+	case schema.UserAclID:
+		if a.RuleType == schema.DevicePolicy {
 			return errors.New("device policy source mismatch")
 		}
 		if !isSrc {
@@ -3265,7 +3618,7 @@ func checkIfAclTagisValid(ctx context.Context, a models.Acl, t models.AclPolicyT
 		if err := userCheck.Get(ctx); err != nil {
 			return errors.New("invalid user " + t.Value)
 		}
-	case models.UserGroupAclID:
+	case schema.UserGroupAclID:
 		// User groups remain Pro-only.
 		return errors.New("user groups are not supported")
 	default:
@@ -3285,23 +3638,23 @@ var IsAclPolicyValid = func(ctx context.Context, acl models.Acl) (err error) {
 
 	// Device/resource policies on CE must be bidirectional. User policies are
 	// always unidirectional (users → resources).
-	if acl.RuleType == models.DevicePolicy && acl.IsNetworkAccess() &&
-		acl.AllowedDirection == models.TrafficDirectionUni {
+	if acl.RuleType == schema.DevicePolicy && acl.IsNetworkAccess() &&
+		acl.AllowedDirection == schema.TrafficDirectionUni {
 		return errors.New("uni traffic flow not allowed on CE")
 	}
 	if err := validateCENetworkAclProtoAndPorts(acl); err != nil {
 		return err
 	}
 	switch acl.RuleType {
-	case models.UserPolicy:
+	case schema.UserPolicy:
 		for _, srcI := range acl.Src {
 			if srcI.Value == "*" {
-				if srcI.ID != models.UserAclID {
+				if srcI.ID != schema.UserAclID {
 					return errors.New("user policy source mismatch")
 				}
 				continue
 			}
-			if srcI.ID == models.UserGroupAclID {
+			if srcI.ID == schema.UserGroupAclID {
 				return errors.New("user groups are not supported")
 			}
 			if err = checkIfAclTagisValid(ctx, acl, srcI, true); err != nil {
@@ -3312,19 +3665,19 @@ var IsAclPolicyValid = func(ctx context.Context, acl models.Acl) (err error) {
 			if dstI.Value == "*" {
 				continue
 			}
-			if dstI.ID == models.NodeTagID && dstI.Value == fmt.Sprintf("%s.%s", acl.NetworkID.String(), models.GwTagName) {
+			if dstI.ID == schema.NodeTagID && dstI.Value == fmt.Sprintf("%s.%s", acl.NetworkID.String(), models.GwTagName) {
 				continue
 			}
 			if err = checkIfAclTagisValid(ctx, acl, dstI, false); err != nil {
 				return err
 			}
 		}
-	case models.DevicePolicy:
+	case schema.DevicePolicy:
 		for _, srcI := range acl.Src {
 			if srcI.Value == "*" {
 				continue
 			}
-			if srcI.ID == models.NodeTagID && srcI.Value == fmt.Sprintf("%s.%s", acl.NetworkID.String(), models.GwTagName) {
+			if srcI.ID == schema.NodeTagID && srcI.Value == fmt.Sprintf("%s.%s", acl.NetworkID.String(), models.GwTagName) {
 				continue
 			}
 			if err = checkIfAclTagisValid(ctx, acl, srcI, true); err != nil {
@@ -3336,7 +3689,7 @@ var IsAclPolicyValid = func(ctx context.Context, acl models.Acl) (err error) {
 			if dstI.Value == "*" {
 				continue
 			}
-			if dstI.ID == models.NodeTagID && dstI.Value == fmt.Sprintf("%s.%s", acl.NetworkID.String(), models.GwTagName) {
+			if dstI.ID == schema.NodeTagID && dstI.Value == fmt.Sprintf("%s.%s", acl.NetworkID.String(), models.GwTagName) {
 				continue
 			}
 			if err = checkIfAclTagisValid(ctx, acl, dstI, false); err != nil {
@@ -3385,7 +3738,7 @@ var IsPeerAllowed = func(ctx context.Context, node, peer models.Node, checkDefau
 	}
 	if checkDefaultPolicy {
 		// check default policy if all allowed return true
-		defaultPolicy, err := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), models.DevicePolicy)
+		defaultPolicy, err := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), schema.DevicePolicy)
 		if err == nil {
 			if defaultPolicy.Enabled {
 				return true
@@ -3412,7 +3765,7 @@ var IsPeerAllowed = func(ctx context.Context, node, peer models.Node, checkDefau
 		srcMap = ConvAclTagToValueMap(policy.Src)
 		dstMap = ConvAclTagToValueMap(policy.Dst)
 		for _, dst := range policy.Dst {
-			if dst.ID == models.EgressID {
+			if dst.ID == schema.EgressID {
 				e := schema.Egress{ID: dst.Value}
 				err := e.Get(ctx)
 				if err == nil && e.Status {
@@ -3532,16 +3885,16 @@ func MigrateAclPolicies(ctx context.Context) {
 	acls := ListAcls(ctx)
 	for _, acl := range acls {
 		if acl.Proto.String() == "" {
-			acl.Proto = models.ALL
+			acl.Proto = schema.ALL
 			acl.ServiceType = models.Any
 			acl.Port = []string{}
 			UpsertAcl(ctx, acl)
 		}
 		if !servercfg.IsPro {
 			// Keep user policies unidirectional; only force device policies to bi on CE.
-			if acl.RuleType == models.DevicePolicy && acl.IsNetworkAccess() &&
-				acl.AllowedDirection == models.TrafficDirectionUni {
-				acl.AllowedDirection = models.TrafficDirectionBi
+			if acl.RuleType == schema.DevicePolicy && acl.IsNetworkAccess() &&
+				acl.AllowedDirection == schema.TrafficDirectionUni {
+				acl.AllowedDirection = schema.TrafficDirectionBi
 				UpsertAcl(ctx, acl)
 			}
 		}
@@ -3556,7 +3909,7 @@ func IsNodeAllowedToCommunicateWithAllRsrcs(ctx context.Context, node models.Nod
 		return false
 	}
 	// check default policy if all allowed return true
-	defaultPolicy, err := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), models.DevicePolicy)
+	defaultPolicy, err := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), schema.DevicePolicy)
 	if err == nil {
 		if defaultPolicy.Enabled {
 			return true
@@ -3675,7 +4028,7 @@ func IsNodeAllowedToCommunicate(ctx context.Context, node, peer models.Node, che
 	peerTags[models.TagID(peerId)] = struct{}{}
 	if checkDefaultPolicy {
 		// check default policy if all allowed return true
-		defaultPolicy, err := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), models.DevicePolicy)
+		defaultPolicy, err := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), schema.DevicePolicy)
 		if err == nil {
 			if defaultPolicy.Enabled {
 				return true, []models.Acl{defaultPolicy}
@@ -3706,7 +4059,7 @@ func IsNodeAllowedToCommunicate(ctx context.Context, node, peer models.Node, che
 		srcMap = ConvAclTagToValueMap(policy.Src)
 		dstMap = ConvAclTagToValueMap(policy.Dst)
 		for _, dst := range policy.Dst {
-			if dst.ID == models.EgressID {
+			if dst.ID == schema.EgressID {
 				e := schema.Egress{ID: dst.Value}
 				err := e.Get(ctx)
 				if err == nil && e.Status {
@@ -3718,7 +4071,7 @@ func IsNodeAllowedToCommunicate(ctx context.Context, node, peer models.Node, che
 		}
 		_, srcAll := srcMap["*"]
 		_, dstAll := dstMap["*"]
-		if policy.AllowedDirection == models.TrafficDirectionBi {
+		if policy.AllowedDirection == schema.TrafficDirectionBi {
 			if _, ok := srcMap[nodeId]; ok || srcAll {
 				if _, ok := dstMap[peerId]; ok || dstAll {
 					allowedPolicies = append(allowedPolicies, policy)
@@ -3739,7 +4092,7 @@ func IsNodeAllowedToCommunicate(ctx context.Context, node, peer models.Node, che
 				continue
 			}
 		}
-		if policy.AllowedDirection == models.TrafficDirectionBi {
+		if policy.AllowedDirection == schema.TrafficDirectionBi {
 
 			for tagID := range nodeTags {
 
@@ -3811,7 +4164,7 @@ func IsNodeAllowedToCommunicate(ctx context.Context, node, peer models.Node, che
 // GetDefaultPolicy - fetches default policy in the network by ruleType
 func GetDefaultPolicy(ctx context.Context, netID schema.NetworkID, ruleType models.AclPolicyType) (models.Acl, error) {
 	aclID := "all-users"
-	if ruleType == models.DevicePolicy {
+	if ruleType == schema.DevicePolicy {
 		aclID = "all-nodes"
 	}
 	acl, err := GetAcl(ctx, fmt.Sprintf("%s.%s", netID, aclID))
@@ -3865,7 +4218,7 @@ func ListEgressAcls(ctx context.Context, egressID string) ([]models.Acl, error) 
 	var egressAcls []models.Acl
 	for _, acl := range acls {
 		for _, dst := range acl.Dst {
-			if dst.ID == models.EgressID && dst.Value == egressID {
+			if dst.ID == schema.EgressID && dst.Value == egressID {
 				egressAcls = append(egressAcls, acl)
 			}
 		}
@@ -3903,7 +4256,7 @@ func ListNetworkAccessDevicePolicies(ctx context.Context, netID schema.NetworkID
 	allAcls := ListAcls(ctx)
 	var deviceAcls []models.Acl
 	for _, acl := range allAcls {
-		if acl.NetworkID == netID && acl.IsNetworkAccess() && acl.RuleType == models.DevicePolicy {
+		if acl.NetworkID == netID && acl.IsNetworkAccess() && acl.RuleType == schema.DevicePolicy {
 			deviceAcls = append(deviceAcls, acl)
 		}
 	}
@@ -3915,7 +4268,7 @@ func ListNetworkAccessUserPolicies(ctx context.Context, netID schema.NetworkID) 
 	allAcls := ListAcls(ctx)
 	var userAcls []models.Acl
 	for _, acl := range allAcls {
-		if acl.NetworkID == netID && acl.IsNetworkAccess() && acl.RuleType == models.UserPolicy {
+		if acl.NetworkID == netID && acl.IsNetworkAccess() && acl.RuleType == schema.UserPolicy {
 			userAcls = append(userAcls, acl)
 		}
 	}
@@ -3962,7 +4315,7 @@ func UpdateAcl(ctx context.Context, newAcl, acl models.Acl) error {
 	}
 	if newAcl.ServiceType == models.Any {
 		acl.Port = []string{}
-		acl.Proto = models.ALL
+		acl.Proto = schema.ALL
 	}
 	acl.Enabled = newAcl.Enabled
 	r := &schema.AclRecord{
@@ -4013,10 +4366,10 @@ func ListAcls(ctx context.Context) (acls []models.Acl) {
 		acl := r.Value.Data()
 		if !servercfg.IsPro {
 			// CE still hides custom-tag device policies; user policies are allowed.
-			if acl.RuleType != models.UserPolicy {
+			if acl.RuleType != schema.UserPolicy {
 				skip := false
 				for _, srcI := range acl.Src {
-					if srcI.ID == models.NodeTagID && (srcI.Value != "*" && srcI.Value != fmt.Sprintf("%s.%s", acl.NetworkID.String(), models.GwTagName)) {
+					if srcI.ID == schema.NodeTagID && (srcI.Value != "*" && srcI.Value != fmt.Sprintf("%s.%s", acl.NetworkID.String(), models.GwTagName)) {
 						skip = true
 						break
 					}
@@ -4025,7 +4378,7 @@ func ListAcls(ctx context.Context) (acls []models.Acl) {
 					continue
 				}
 				for _, dstI := range acl.Dst {
-					if dstI.ID == models.NodeTagID && (dstI.Value != "*" && dstI.Value != fmt.Sprintf("%s.%s", acl.NetworkID.String(), models.GwTagName)) {
+					if dstI.ID == schema.NodeTagID && (dstI.Value != "*" && dstI.Value != fmt.Sprintf("%s.%s", acl.NetworkID.String(), models.GwTagName)) {
 						skip = true
 						break
 					}
@@ -4095,18 +4448,18 @@ func populateTagNames(ctx context.Context, tags []models.AclPolicyTag) {
 			continue
 		}
 		switch tag.ID {
-		case models.UserAclID:
+		case schema.UserAclID:
 			tag.Name = tag.Value
-		case models.UserGroupAclID:
+		case schema.UserGroupAclID:
 			grp, err := GetUserGroup(ctx, schema.UserGroupID(tag.Value))
 			if err == nil {
 				tag.Name = grp.Name
 			} else {
 				tag.Name = tag.Value
 			}
-		case models.NodeTagID:
+		case schema.NodeTagID:
 			tag.Name = tag.Value
-		case models.NodeID:
+		case schema.NodeID:
 			node := &schema.Node{
 				ID: tag.Value,
 			}
@@ -4116,7 +4469,7 @@ func populateTagNames(ctx context.Context, tags []models.AclPolicyTag) {
 			} else if node.Host != nil {
 				tag.Name = node.Host.Name
 			}
-		case models.EgressID:
+		case schema.EgressID:
 			egress := schema.Egress{
 				ID: tag.Value,
 			}
@@ -4126,7 +4479,7 @@ func populateTagNames(ctx context.Context, tags []models.AclPolicyTag) {
 			} else {
 				tag.Name = egress.Name
 			}
-		case models.EgressRange:
+		case schema.EgressRange:
 			tag.Name = tag.Value
 		default:
 			tag.Name = tag.Value
@@ -4146,7 +4499,7 @@ func ValidateCreateAclReq(ctx context.Context, req models.Acl) error {
 	// 	return err
 	// }
 	for _, src := range req.Src {
-		if src.ID == models.UserGroupAclID {
+		if src.ID == schema.UserGroupAclID {
 			userGroup, err := GetUserGroup(ctx, schema.UserGroupID(src.Value))
 			if err != nil {
 				return err
@@ -4200,7 +4553,7 @@ func getAclFromCache(ctx context.Context, aID string) (a models.Acl, ok bool) {
 // InsertAcl - creates acl policy
 func InsertAcl(ctx context.Context, a models.Acl) error {
 	if a.AccessType == "" {
-		a.AccessType = models.NetworkAccess
+		a.AccessType = schema.NetworkAccess
 	}
 	r := &schema.AclRecord{Slug: a.ID, Value: datatypes.NewJSONType(a)}
 	err := r.Upsert(ctx)
@@ -4251,7 +4604,7 @@ func RenameExtClientInAclPolicies(ctx context.Context, network, oldName, newName
 		update := false
 		for _, tags := range [][]models.AclPolicyTag{acl.Src, acl.Dst} {
 			for i := range tags {
-				if tags[i].ID == models.NodeID && tags[i].Value == oldName {
+				if tags[i].ID == schema.NodeID && tags[i].Value == oldName {
 					tags[i].Value = newName
 					update = true
 				}
@@ -4278,9 +4631,9 @@ func RemoveNodeFromAclPolicy(ctx context.Context, node models.Node) {
 	for _, acl := range acls {
 		delete := false
 		update := false
-		if acl.RuleType == models.DevicePolicy {
+		if acl.RuleType == schema.DevicePolicy {
 			for i := len(acl.Src) - 1; i >= 0; i-- {
-				if acl.Src[i].ID == models.NodeID && acl.Src[i].Value == nodeID {
+				if acl.Src[i].ID == schema.NodeID && acl.Src[i].Value == nodeID {
 					if len(acl.Src) == 1 {
 						// delete policy
 						delete = true
@@ -4296,7 +4649,7 @@ func RemoveNodeFromAclPolicy(ctx context.Context, node models.Node) {
 				continue
 			}
 			for i := len(acl.Dst) - 1; i >= 0; i-- {
-				if acl.Dst[i].ID == models.NodeID && acl.Dst[i].Value == nodeID {
+				if acl.Dst[i].ID == schema.NodeID && acl.Dst[i].Value == nodeID {
 					if len(acl.Dst) == 1 {
 						// delete policy
 						delete = true
@@ -4316,9 +4669,9 @@ func RemoveNodeFromAclPolicy(ctx context.Context, node models.Node) {
 			}
 
 		}
-		if acl.RuleType == models.UserPolicy {
+		if acl.RuleType == schema.UserPolicy {
 			for i := len(acl.Dst) - 1; i >= 0; i-- {
-				if acl.Dst[i].ID == models.NodeID && acl.Dst[i].Value == nodeID {
+				if acl.Dst[i].ID == schema.NodeID && acl.Dst[i].Value == nodeID {
 					if len(acl.Dst) == 1 {
 						// delete policy
 						delete = true
@@ -4353,21 +4706,21 @@ func CreateDefaultAclNetworkPolicies(ctx context.Context, netID schema.NetworkID
 			MetaData:    "This Policy allows all nodes in the network to communicate with each other",
 			Default:     true,
 			NetworkID:   netID,
-			Proto:       models.ALL,
+			Proto:       schema.ALL,
 			ServiceType: models.Any,
 			Port:        []string{},
-			RuleType:    models.DevicePolicy,
+			RuleType:    schema.DevicePolicy,
 			Src: []models.AclPolicyTag{
 				{
-					ID:    models.NodeTagID,
+					ID:    schema.NodeTagID,
 					Value: "*",
 				}},
 			Dst: []models.AclPolicyTag{
 				{
-					ID:    models.NodeTagID,
+					ID:    schema.NodeTagID,
 					Value: "*",
 				}},
-			AllowedDirection: models.TrafficDirectionBi,
+			AllowedDirection: schema.TrafficDirectionBi,
 			Enabled:          true,
 			CreatedBy:        "auto",
 			CreatedAt:        time.Now().UTC(),
@@ -4381,23 +4734,23 @@ func CreateDefaultAclNetworkPolicies(ctx context.Context, netID schema.NetworkID
 			Default:     true,
 			Name:        "All Gateways",
 			NetworkID:   netID,
-			Proto:       models.ALL,
+			Proto:       schema.ALL,
 			ServiceType: models.Any,
 			Port:        []string{},
-			RuleType:    models.DevicePolicy,
+			RuleType:    schema.DevicePolicy,
 			Src: []models.AclPolicyTag{
 				{
-					ID:    models.NodeTagID,
+					ID:    schema.NodeTagID,
 					Value: fmt.Sprintf("%s.%s", netID, models.GwTagName),
 				},
 			},
 			Dst: []models.AclPolicyTag{
 				{
-					ID:    models.NodeTagID,
+					ID:    schema.NodeTagID,
 					Value: "*",
 				},
 			},
-			AllowedDirection: models.TrafficDirectionBi,
+			AllowedDirection: schema.TrafficDirectionBi,
 			Enabled:          true,
 			CreatedBy:        "auto",
 			CreatedAt:        time.Now().UTC(),
