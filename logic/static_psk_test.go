@@ -50,9 +50,6 @@ func TestEnsureAndClearStaticPSK(t *testing.T) {
 	_ = os.Setenv("MASTER_KEY", "test-master-key-for-static-psk")
 
 	ctx := scope.WithContext(context.Background(), scope.TenantScope, "tenant-a")
-	// Bypass tenant gate by temporarily stubbing via Ensure with gate check —
-	// EnsureStaticPSK requires GetEnableStaticExtClientPQC. Unit-test seal path via Apply with mocked settings is heavy;
-	// test Clear and ExtClientStaticPSKKey zero behavior without DB settings.
 	c := &models.ExtClient{ClientID: "c1"}
 	ClearStaticPSK(c)
 	if c.EnableStaticPQC || c.StaticPSKEnc != "" {

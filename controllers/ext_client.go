@@ -1043,7 +1043,7 @@ func regenerateExtClientStaticPSK(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := logic.RegenerateStaticPSK(r.Context(), &client); err != nil {
 		errType := logic.BadReq
-		if errors.Is(err, logic.ErrStaticExtClientPQCDisabled) {
+		if errors.Is(err, logic.ErrIngressHostPQCDisabled) {
 			errType = logic.Forbidden
 		}
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, errType))
@@ -1468,7 +1468,7 @@ func updateExtClient(w http.ResponseWriter, r *http.Request) {
 	newclient.StaticPSKUpdatedAt = oldExtClient.StaticPSKUpdatedAt
 	if err := logic.ApplyStaticPSKLifecycle(r.Context(), &oldExtClient, &newclient, update.EnableStaticPQC); err != nil {
 		errType := logic.BadReq
-		if errors.Is(err, logic.ErrStaticExtClientPQCDisabled) {
+		if errors.Is(err, logic.ErrIngressHostPQCDisabled) {
 			errType = logic.Forbidden
 		}
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, errType))

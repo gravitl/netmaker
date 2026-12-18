@@ -27,11 +27,11 @@ const (
 )
 
 var (
-	ErrStaticExtClientPQCDisabled = errors.New("static extclient post-quantum protection is disabled for this organization")
-	ErrStaticPSKNotEnabled        = errors.New("static PSK is not enabled for this extclient")
-	ErrStaticPSKMissing           = errors.New("static PSK ciphertext missing")
-	ErrStaticPSKDecrypt           = errors.New("failed to decrypt static PSK")
-	ErrMasterKeyMissing           = errors.New("server master key is required to seal static PSKs")
+	ErrStaticPSKNotEnabled   = errors.New("static PSK is not enabled for this extclient")
+	ErrStaticPSKMissing      = errors.New("static PSK ciphertext missing")
+	ErrStaticPSKDecrypt      = errors.New("failed to decrypt static PSK")
+	ErrMasterKeyMissing      = errors.New("server master key is required to seal static PSKs")
+	ErrIngressHostPQCDisabled = errors.New("static PSK requires Post-Quantum Protection enabled on the ingress gateway host")
 )
 
 // GenerateStaticPSK returns a cryptographically random 32-byte WireGuard PSK.
@@ -117,9 +117,23 @@ func deriveStaticPSKKEK(ctx context.Context) ([]byte, error) {
 	return out, nil
 }
 
-// GetEnableStaticExtClientPQC reports whether the org allows static ExtClient PSKs.
-func GetEnableStaticExtClientPQC(ctx context.Context) bool {
-	return GetServerSettings(ctx).EnableStaticExtClientPQC
+// RequireIngressHostEnablePQC ensures the ExtClient's ingress gateway host has EnablePQC.
+func RequireIngressHostEnablePQC(ctx context.Context, ingressGatewayID string) error {
+	if ingressGatewayID == "" {
+		return ErrIngressHostPQCDisabled
+	}
+	node, err := GetNodeByID(ingressGatewayID)
+	if err != nil {
+		return fmt.Errorf("lookup ingress gateway: %w", err)
+	}
+	host := &schema.Host{ID: node.HostID}
+	if err := host.Get(ctx); err != nil {
+		return fmt.Errorf("lookup ingress host: %w", err)
+	}
+	if !host.EnablePQC {
+		return ErrIngressHostPQCDisabled
+	}
+	return nil
 }
 
 // EnsureStaticPSK generates and seals a PSK when enabling static PQ for a client.
@@ -127,8 +141,8 @@ func EnsureStaticPSK(ctx context.Context, client *models.ExtClient) error {
 	if client == nil {
 		return errors.New("nil extclient")
 	}
-	if !GetEnableStaticExtClientPQC(ctx) {
-		return ErrStaticExtClientPQCDisabled
+	if err := RequireIngressHostEnablePQC(ctx, client.IngressGatewayID); err != nil {
+		return err
 	}
 	key, err := GenerateStaticPSK()
 	if err != nil {
@@ -181,9 +195,6 @@ func ApplyStaticPSKLifecycle(ctx context.Context, old, newClient *models.ExtClie
 	if wantEnable != nil {
 		enable = *wantEnable
 	}
-	if enable && !GetEnableStaticExtClientPQC(ctx) {
-		return ErrStaticExtClientPQCDisabled
-	}
 
 	wasEnabled := old != nil && old.EnableStaticPQC
 	ingressChanged := old != nil && old.IngressGatewayID != "" &&
@@ -192,6 +203,12 @@ func ApplyStaticPSKLifecycle(ctx context.Context, old, newClient *models.ExtClie
 	pubChanged := old != nil && old.PublicKey != "" &&
 		newClient.PublicKey != "" &&
 		old.PublicKey != newClient.PublicKey
+
+	if enable {
+		if err := RequireIngressHostEnablePQC(ctx, newClient.IngressGatewayID); err != nil {
+			return err
+		}
+	}
 
 	switch {
 	case enable && (!wasEnabled || ingressChanged || pubChanged || newClient.StaticPSKEnc == ""):

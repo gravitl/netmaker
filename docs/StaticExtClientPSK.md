@@ -10,9 +10,13 @@
 
 STATIC is an intentional exception to “no server PSK storage.” It applies only to configuration/QR ExtClients that opt in. Host-to-host DYNAMIC PQC remains unchanged and is gated by tenant `EnablePQC` / host `EnablePQC`.
 
-## Tenant gate
+## Naming
 
-`EnableStaticExtClientPQC` (default `false`) must be on before any ExtClient can set `EnableStaticPQC`. Existing clients stay NONE until explicitly enabled and the config is re-downloaded.
+In the UI this is labeled **WireGuard Preshared Key (PSK)**, not Post-Quantum. It is classical entropy; host DYNAMIC PQC (ML-KEM) remains a separate feature.
+
+## Opt-in
+
+STATIC PSK is enabled **per ExtClient** via `EnableStaticPQC` (default `false`). There is no org-wide gate for config files. Existing clients stay NONE until explicitly enabled and the config is re-downloaded.
 
 ## At-rest crypto
 
