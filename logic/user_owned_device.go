@@ -41,9 +41,10 @@ func ListPostureViolatedUserOwnedDevices(ctx context.Context, networkName string
 		return nil, err
 	}
 	out := make([]models.Node, 0)
+	withTags := WithTagMembers(ctx, schema.TagMemberSubjectTypeNode, network.ID)
 	for i := range _nodes {
 		_nodes[i].Network = network
-		node := ConvertSchemaNodeToModelsNodeWithContext(ctx, &_nodes[i])
+		node := ConvertSchemaNodeToModelsNodeWithContext(ctx, &_nodes[i], withTags)
 		if node == nil || !IsUserOwnedDevice(node) {
 			continue
 		}
@@ -64,7 +65,7 @@ func skipPeerUpdateAclCalc(h *schema.Host) bool {
 // userDeviceEgressDefaultActive reports whether the network's default user
 // policy grants all egress to user devices. Device default must not.
 var userDeviceEgressDefaultActive = func(ctx context.Context, network string) bool {
-	userDefault, err := GetDefaultPolicy(ctx, schema.NetworkID(network), models.UserPolicy)
+	userDefault, err := GetDefaultPolicy(ctx, schema.NetworkID(network), schema.UserPolicy)
 	return err == nil && userDefault.Enabled
 }
 
@@ -172,8 +173,9 @@ func ListUserDevicesByNetwork(ctx context.Context, network string) (userDevices 
 		return
 	}
 	nodes := make([]models.Node, 0, len(_nodes))
+	withTags := WithTagMembers(ctx, schema.TagMemberSubjectTypeNode, _network.ID)
 	for i := range _nodes {
-		node := ConvertSchemaNodeToModelsNodeWithContext(ctx, &_nodes[i], SkipViolations())
+		node := ConvertSchemaNodeToModelsNodeWithContext(ctx, &_nodes[i], SkipViolations(), withTags)
 		ensureNodeMutex(node)
 		nodes = append(nodes, *node)
 	}
@@ -446,8 +448,9 @@ func listUserDeviceNodes(ctx context.Context, username string) (map[string][]mod
 		return nil, err
 	}
 	byHost := make(map[string][]models.Node)
+	withTags := WithTagMembers(ctx, schema.TagMemberSubjectTypeNode, "")
 	for i := range _nodes {
-		node := ConvertSchemaNodeToModelsNode(&_nodes[i])
+		node := ConvertSchemaNodeToModelsNode(&_nodes[i], withTags)
 		byHost[_nodes[i].HostID] = append(byHost[_nodes[i].HostID], *node)
 	}
 	return byHost, nil

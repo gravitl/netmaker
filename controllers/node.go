@@ -51,6 +51,15 @@ func nodeHandlers(r *mux.Router) {
 	r.HandleFunc("/api/v1/nodes/{network}/status", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(getNetworkNodeStatus)))).Methods(http.MethodGet)
 }
 
+// @Summary     Authenticate a node and return a JWT
+// @Router      /api/nodes/adm/{network}/authenticate [post]
+// @Tags        Nodes
+// @Accept      json
+// @Produce     json
+// @Param       network path string true "Network ID"
+// @Param       body body models.AuthParams true "Node auth credentials"
+// @Success     200 {object} models.SuccessResponse
+// @Failure     400 {object} models.ErrorResponse
 func authenticate(response http.ResponseWriter, request *http.Request) {
 
 	var authRequest models.AuthParams
@@ -390,10 +399,26 @@ func listNetworkNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	nodeIDs := make([]string, 0, len(_nodes))
+	for _, _node := range _nodes {
+		nodeIDs = append(nodeIDs, _node.ID)
+	}
+	tagMembers, err := logic.ListTagMembers(r.Context(), schema.TagMemberSubjectTypeNode, network.ID, nodeIDs...)
+	var tagNames map[string]string
+	if err == nil {
+		tagNames, err = logic.ListTagNames(r.Context(), network.ID)
+	}
+	if err != nil {
+		err = fmt.Errorf("failed to fetch nodes in network %s: error fetching tags: %v", networkName, err)
+		logger.Log(0, r.Header.Get("user"), err.Error())
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
+		return
+	}
 	nodes := make([]models.NodeWithHost, 0, len(_nodes))
 	for _, _node := range _nodes {
 		var node models.NodeWithHost
 		node.Fill(&_node)
+		node.SetTags(logic.TagKeys(network.Name, tagMembers[_node.ID], tagNames))
 		nodes = append(nodes, node)
 	}
 
@@ -513,7 +538,7 @@ func getAllNodes(w http.ResponseWriter, r *http.Request) {
 // @Security    oauth
 // @Produce     json
 // @Param       network path string true "Network ID"
-// @Success     200 {object} map[string]models.NodeStatus
+// @Success     200 {object} map[string]models.ApiNodeStatus
 // @Failure     500 {object} models.ErrorResponse
 func getNetworkNodeStatus(w http.ResponseWriter, r *http.Request) {
 	var params = mux.Vars(r)
@@ -557,6 +582,12 @@ func getNode(w http.ResponseWriter, r *http.Request) {
 	node, err := logic.ValidateParams(nodeid, params["network"])
 	if err != nil {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "badrequest"))
+		return
+	}
+
+	if callerHostID := r.Header.Get(hostIDHeader); callerHostID != logic.MasterUser &&
+		node.HostID.String() != callerHostID {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(errHostForbidden, logic.Forbidden))
 		return
 	}
 	host := &schema.Host{
@@ -952,13 +983,16 @@ func updateNode(w http.ResponseWriter, r *http.Request) {
 		g, peerErr := logic.LoadPeerGraph(r.Context())
 		if peerErr != nil {
 			slog.Error("pre-disconnect exit clear: failed to load peer graph", "error", peerErr)
-		} else if pubErr := mq.PublishSingleHostPeerUpdate(r.Context(), g, host, nil, nil, nil, false, nil); pubErr != nil {
+		} else if pubErr := mq.PublishSingleHostPeerUpdate(r.Context(), g, host, nil, nil, nil, false, false, "", nil); pubErr != nil {
 			slog.Error("pre-disconnect exit clear: peer update failed", "host", host.Name, "error", pubErr)
 		} else {
 			time.Sleep(1 * time.Second)
 		}
 	}
 
+	// tags are written to tag_members, not to the node.
+	newTags := newNode.Tags
+	newNode.Tags = currentNode.Tags
 	err = logic.UpdateNode(&currentNode, newNode)
 	if err != nil {
 		logger.Log(0, r.Header.Get("user"),
@@ -967,18 +1001,27 @@ func updateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	updated = true
-	if resetAutoRelayedPeers && len(newNode.AutoRelayedPeers) > 0 {
-		// the node is becoming an internet gateway, so it can no longer be auto relayed.
-		if err := logic.ResetAutoRelayedPeer(r.Context(), newNode); err != nil {
+	for _, address := range replacedAddrs {
+		if err := networkOrch.ReleaseIP(r.Context(), network, address, schema.IPOwnerNode, currentNode.ID.String()); err != nil {
+			slog.Error("failed to release node address", "network", network.Name, "address", address, "error", err)
+		}
+	}
+	if newData.Tags != nil {
+		err = logic.SetTagMembers(r.Context(), network, newTags, schema.TagMemberSubjectTypeNode, newNode.ID.String())
+		if err != nil {
 			logger.Log(0, r.Header.Get("user"),
-				fmt.Sprintf("failed to reset auto relayed peers for node [ %s ]: %v", nodeid, err))
+				fmt.Sprintf("failed to update node tags [ %s ] info: %v", nodeid, err))
 			logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
 			return
 		}
 	}
-	for _, address := range replacedAddrs {
-		if err := networkOrch.ReleaseIP(r.Context(), network, address, schema.IPOwnerNode, currentNode.ID.String()); err != nil {
-			slog.Error("failed to release node address", "network", network.Name, "address", address, "error", err)
+	if resetAutoRelayedPeers && len(newNode.AutoRelayedPeers) > 0 {
+		// the node is becoming an internet gateway, so it can no longer be auto relayed.
+		if _, err := logic.ResetAutoRelayedPeer(r.Context(), newNode); err != nil {
+			logger.Log(0, r.Header.Get("user"),
+				fmt.Sprintf("failed to reset auto relayed peers for node [ %s ]: %v", nodeid, err))
+			logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
+			return
 		}
 	}
 	if relayUpdate {
@@ -1024,12 +1067,12 @@ func updateNode(w http.ResponseWriter, r *http.Request) {
 			newNode.RelayedBy = ""
 		}
 		if len(currentNode.AutoRelayedPeers) > 0 {
-			logic.ResetAutoRelayedPeer(r.Context(), &currentNode)
+			_, _ = logic.ResetAutoRelayedPeer(r.Context(), &currentNode)
 		}
 	}
 	if !currentNode.AutoAssignGateway && newNode.AutoAssignGateway {
 		if len(currentNode.AutoRelayedPeers) > 0 {
-			logic.ResetAutoRelayedPeer(r.Context(), &currentNode)
+			_, _ = logic.ResetAutoRelayedPeer(r.Context(), &currentNode)
 		}
 	}
 
@@ -1077,7 +1120,7 @@ func updateNode(w http.ResponseWriter, r *http.Request) {
 		}
 		g, err := logic.LoadPeerGraph(ctx)
 		if err == nil {
-			mq.PublishSingleHostPeerUpdate(ctx, g, host, nil, nil, nil, false, nil)
+			mq.PublishSingleHostPeerUpdate(ctx, g, host, nil, nil, nil, false, false, "", nil)
 		}
 		if servercfg.IsPro && newNode.AutoAssignGateway {
 			mq.HostUpdate(&models.HostUpdate{Action: models.CheckAutoAssignGw, Host: *host, Node: *newNode})
@@ -1240,7 +1283,9 @@ func bulkDeleteNodes(w http.ResponseWriter, r *http.Request) {
 // @Failure     400 {object} models.ErrorResponse
 func bulkUpdateNodeStatus(w http.ResponseWriter, r *http.Request) {
 	network := mux.Vars(r)["network"]
-	if err := (&schema.Network{Name: network}).Get(r.Context()); err != nil {
+	net := &schema.Network{Name: network}
+	err := net.Get(r.Context())
+	if err != nil {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(fmt.Errorf("network %s not found", network), logic.BadReq))
 		return
 	}
@@ -1264,15 +1309,14 @@ func bulkUpdateNodeStatus(w http.ResponseWriter, r *http.Request) {
 	ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
 	go func(ctx context.Context) {
 		var nodeIDs []interface{}
-		// filter out invalid node IDs.
-		for _, nodeID := range req.IDs {
-			node := &schema.Node{
-				ID: nodeID,
-			}
-			exists, err := node.Exists(ctx)
-			if err == nil && exists {
-				nodeIDs = append(nodeIDs, nodeID)
-			}
+		// keep only existing nodes that belong to the url network.
+		nodes, err := (&schema.Node{}).ListByIDs(ctx, req.IDs, dbtypes.WithFilter("network_id", net.ID))
+		if err != nil {
+			slog.Error("bulk node status: failed to fetch nodes", "error", err)
+			return
+		}
+		for _, node := range nodes {
+			nodeIDs = append(nodeIDs, node.ID)
 		}
 
 		if len(nodeIDs) == 0 {
@@ -1289,7 +1333,7 @@ func bulkUpdateNodeStatus(w http.ResponseWriter, r *http.Request) {
 		} else {
 			nodeUpdate.Status = schema.Disconnected
 		}
-		err := nodeUpdate.UpdateConnectedStatus(ctx, dbtypes.WithFilter("id", nodeIDs...))
+		err = nodeUpdate.UpdateConnectedStatus(ctx, dbtypes.WithFilter("id", nodeIDs...))
 		if err != nil {
 			slog.Error("bulk node status: failed to update nodes connected status", "error", err)
 			return

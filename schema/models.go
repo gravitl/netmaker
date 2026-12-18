@@ -42,5 +42,6 @@ func ListModels() []interface{} {
 		&MetricsRecord{},
 		&SsoStateRecord{},
 		&Tag{},
+		&TagMember{},
 	}
 }

@@ -40,6 +40,10 @@ func getNodeMetrics(w http.ResponseWriter, r *http.Request) {
 
 	var params = mux.Vars(r)
 	nodeID := params["nodeid"]
+	if _, err := logic.ValidateParams(nodeID, params["network"]); err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.BadReq))
+		return
+	}
 
 	logger.Log(1, r.Header.Get("user"), "requested fetching metrics for node", nodeID, "on network", params["network"])
 	metrics, err := logic.GetMetrics(r.Context(), nodeID)

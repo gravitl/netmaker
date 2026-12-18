@@ -121,6 +121,7 @@ func (t *TenantOrchestrator) TeardownTenant(ctx context.Context, tenantID string
 		{"dns_entries", (&schema.DNSEntry{}).DeleteAll},
 		{"extclients", (&schema.Extclient{}).DeleteAll},
 		{"tags", (&schema.Tag{}).DeleteAll},
+		{"tag_members", (&schema.TagMember{}).DeleteAll},
 		{"acl_records", (&schema.AclRecord{}).DeleteAll},
 		{"enrollment_keys", (&schema.EnrollmentKey{}).DeleteAll},
 		{"posture_checks", func(ctx context.Context) error { return (&schema.PostureCheck{}).Delete(ctx) }},
@@ -181,11 +182,19 @@ func (t *TenantOrchestrator) deleteTenantFlowLogs(ctx context.Context, tenantID 
 		return fmt.Errorf("clickhouse connection not available: %w", err)
 	}
 
-	return conn.Exec(ctx,
-		"ALTER TABLE {database:Identifier}.flows DELETE WHERE tenant_id = {tenantID:String}",
-		chdriver.Named("database", servercfg.GetClickHouseDB()),
-		chdriver.Named("tenantID", tenantID),
-	)
+	var errs error
+	for _, table := range []string{"flows", "connections", "sessions_store"} {
+		err := conn.Exec(ctx,
+			"ALTER TABLE {database:Identifier}.{table:Identifier} DELETE WHERE tenant_id = {tenantID:String}",
+			chdriver.Named("database", servercfg.GetClickHouseDB()),
+			chdriver.Named("table", table),
+			chdriver.Named("tenantID", tenantID),
+		)
+		if err != nil {
+			errs = errors.Join(errs, fmt.Errorf("%s: %w", table, err))
+		}
+	}
+	return errs
 }
 
 func (t *TenantOrchestrator) notifyHostsOfDeletion(tenantID string, hosts []schema.Host) {
