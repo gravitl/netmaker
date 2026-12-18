@@ -139,6 +139,28 @@ func onlyOwnExtClients(r *http.Request, network string) bool {
 	return user.PlatformRoleID != schema.PlatformUser || !logic.IsNetworkAdmin(r.Context(), user, network)
 }
 
+var errBulkExtClientAccessDenied = errors.New("access denied")
+
+func checkBulkExtClientOwnership(r *http.Request, network string, clientIDs []string) ([]models.ExtClient, error) {
+	extclients, err := logic.GetNetworkExtClientsByIDs(r.Context(), network, clientIDs)
+	if err != nil {
+		return nil, err
+	}
+	if len(extclients) < len(clientIDs) {
+		slog.Warn("bulk extclient: some clients not found", "network", network, "requested", len(clientIDs), "found", len(extclients))
+	}
+
+	if onlyOwnExtClients(r, network) {
+		username := r.Header.Get("user")
+		for _, extclient := range extclients {
+			if !logic.IsUserAllowedAccessToExtClient(username, extclient) {
+				return nil, errBulkExtClientAccessDenied
+			}
+		}
+	}
+	return extclients, nil
+}
+
 // @Summary     Get a paginated list of config files associated with network
 // @Router      /api/v1/extclients/{network} [get]
 // @Tags        Config Files
@@ -1581,6 +1603,15 @@ func bulkDeleteExtClients(w http.ResponseWriter, r *http.Request) {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(fmt.Errorf("network %s not found", network), logic.BadReq))
 		return
 	}
+	extclients, err := checkBulkExtClientOwnership(r, network, req.IDs)
+	if err != nil {
+		errType := logic.Internal
+		if errors.Is(err, errBulkExtClientAccessDenied) {
+			errType = logic.Forbidden
+		}
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, errType))
+		return
+	}
 	user := r.Header.Get("user")
 	logic.ReturnAcceptedResponse(w, r, fmt.Sprintf("bulk delete of %d ext client(s) accepted", len(req.IDs)))
 
@@ -1588,13 +1619,9 @@ func bulkDeleteExtClients(w http.ResponseWriter, r *http.Request) {
 	go func(ctx context.Context) {
 		deleted := 0
 		gwDeletedClients := make(map[string][]models.ExtClient)
-		for _, clientID := range req.IDs {
-			extclient, err := logic.GetExtClient(ctx, clientID, network)
-			if err != nil {
-				slog.Error("bulk extclient delete: client not found", "client_id", clientID, "network", network, "error", err)
-				continue
-			}
-			if err = logic.DeleteExtClient(ctx, extclient); err != nil {
+		for _, extclient := range extclients {
+			clientID := extclient.ClientID
+			if err := logic.DeleteExtClient(ctx, extclient); err != nil {
 				slog.Error("bulk extclient delete: failed to delete", "client_id", clientID, "error", err)
 				continue
 			}
@@ -1740,6 +1767,16 @@ func bulkUpdateExtClientStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	extclients, err := checkBulkExtClientOwnership(r, network, req.IDs)
+	if err != nil {
+		errType := logic.Internal
+		if errors.Is(err, errBulkExtClientAccessDenied) {
+			errType = logic.Forbidden
+		}
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, errType))
+		return
+	}
+
 	eventAction := schema.Connect
 	if !req.Enabled {
 		eventAction = schema.Disconnect
@@ -1750,12 +1787,8 @@ func bulkUpdateExtClientStatus(w http.ResponseWriter, r *http.Request) {
 	ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
 	go func(ctx context.Context) {
 		updated := 0
-		for _, clientID := range req.IDs {
-			client, err := logic.GetExtClient(ctx, clientID, network)
-			if err != nil {
-				slog.Error("bulk extclient status: client not found", "client_id", clientID, "error", err)
-				continue
-			}
+		for _, client := range extclients {
+			clientID := client.ClientID
 			if client.Enabled == req.Enabled {
 				continue
 			}

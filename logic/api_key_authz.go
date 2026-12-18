@@ -10,6 +10,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/gravitl/netmaker/models"
 	"github.com/gravitl/netmaker/schema"
+	"github.com/gravitl/netmaker/scope"
 )
 
 // permissionRank maps hierarchical API key permissions to comparable ranks.
@@ -390,6 +391,34 @@ func EnforceAPIKeyNetworkIfPresent(ctx context.Context, networkID string, requir
 		return nil
 	}
 	return AuthorizeAPIKey(ctx, networkID, required)
+}
+
+func EnforceRequestNetwork(r *http.Request, resourceNetwork string) error {
+	authorizedNetwork := r.Header.Get("NET_ID")
+	if authorizedNetwork == "" || resourceNetwork == "" {
+		return errors.New(Forbidden_Msg)
+	}
+	if authorizedNetwork == resourceNetwork {
+		return nil
+	}
+
+	// api keys may refer to a network by its id, while resources store its name.
+	authorized, err := resolveNetwork(r.Context(), authorizedNetwork)
+	if err != nil {
+		return errors.New(Forbidden_Msg)
+	}
+	resource, err := resolveNetwork(r.Context(), resourceNetwork)
+	if err != nil || authorized.ID != resource.ID {
+		return errors.New(Forbidden_Msg)
+	}
+	return nil
+}
+
+func EnforceRequestNetworkInTenant(r *http.Request, recordTenantID, recordNetwork string) error {
+	if recordTenantID != scope.ID(r.Context()) {
+		return errors.New(Forbidden_Msg)
+	}
+	return EnforceRequestNetwork(r, recordNetwork)
 }
 
 // EventSourceForRequest returns the audit event source subject for the current caller.

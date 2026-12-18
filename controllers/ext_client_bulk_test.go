@@ -353,3 +353,62 @@ func TestAllocateExtclientIP_DenseViaHandlerPath(t *testing.T) {
 	assert.Less(t, elapsed, 2*time.Second, "allocation took %s", elapsed)
 	require.NoError(t, orch.ReleaseIP(ctx, network, ip.String(), schema.IPOwnerExtClient, owner))
 }
+
+func TestBulkExtClientOps_RejectOtherUsersClients(t *testing.T) {
+	ctx := tenantCtx()
+	network, _, _ := createIngressFixture(t, ctx, "bulk-owner-net", "10.205.0.0/24")
+
+	for _, name := range []string{"bulk-alice", "bulk-bob"} {
+		u := &schema.User{Username: name, Password: "password", PlatformRoleID: schema.PlatformUser}
+		require.NoError(t, orchestrator.GetRepository().UserOrchestrator().CreateUser(ctx, u))
+		t.Cleanup(func() { _ = u.Delete(ctx) })
+	}
+	clients := map[string]string{"aliceclient": "bulk-alice", "bobclient1": "bulk-bob", "bobclient2": "bulk-bob"}
+	i := 10
+	for clientID, owner := range clients {
+		require.NoError(t, logic.SaveExtClient(ctx, &models.ExtClient{
+			ClientID:         clientID,
+			Network:          network.Name,
+			Address:          fmt.Sprintf("10.205.0.%d", i),
+			Enabled:          true,
+			IngressGatewayID: "gw",
+			PublicKey:        "key-" + clientID,
+			OwnerID:          owner,
+		}))
+		i++
+	}
+
+	call := func(method, path string, body any, handler http.HandlerFunc) int {
+		data, err := json.Marshal(body)
+		require.NoError(t, err)
+		req := httptest.NewRequest(method, path, bytes.NewReader(data))
+		req = req.WithContext(ctx)
+		req = mux.SetURLVars(req, map[string]string{"network": network.Name})
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("user", "bulk-alice")
+		req.Header.Set("ismaster", "no")
+		rec := httptest.NewRecorder()
+		handler(rec, req)
+		return rec.Code
+	}
+	statusPath := "/api/v1/extclients/" + network.Name + "/bulk/status"
+	deletePath := "/api/v1/extclients/" + network.Name + "/bulk"
+
+	code := call(http.MethodPut, statusPath, models.BulkExtClientStatusUpdate{IDs: []string{"bobclient1"}, Enabled: false}, bulkUpdateExtClientStatus)
+	assert.Equal(t, http.StatusForbidden, code)
+	code = call(http.MethodDelete, deletePath, models.BulkDeleteRequest{IDs: []string{"aliceclient", "bobclient2"}}, bulkDeleteExtClients)
+	assert.Equal(t, http.StatusForbidden, code)
+
+	bob1, err := logic.GetExtClient(ctx, "bobclient1", network.Name)
+	require.NoError(t, err)
+	assert.True(t, bob1.Enabled)
+	_, err = logic.GetExtClient(ctx, "bobclient2", network.Name)
+	require.NoError(t, err)
+	_, err = logic.GetExtClient(ctx, "aliceclient", network.Name)
+	require.NoError(t, err)
+
+	code = call(http.MethodPut, statusPath, models.BulkExtClientStatusUpdate{IDs: []string{"aliceclient"}, Enabled: false}, bulkUpdateExtClientStatus)
+	assert.Equal(t, http.StatusAccepted, code)
+	code = call(http.MethodDelete, deletePath, models.BulkDeleteRequest{IDs: []string{"aliceclient"}}, bulkDeleteExtClients)
+	assert.Equal(t, http.StatusAccepted, code)
+}
