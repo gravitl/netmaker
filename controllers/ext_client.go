@@ -240,9 +240,10 @@ func listNetworkExtClients(w http.ResponseWriter, r *http.Request) {
 	}
 
 	extclients := make([]models.ExtClient, 0, len(_extclients))
+	withTags := logic.WithTagMembers(r.Context(), schema.TagMemberSubjectTypeExtclient, network.ID)
 	for i := range _extclients {
 		_extclients[i].Network = network
-		extclients = append(extclients, *logic.ConvertSchemaExtclientToModelsExtClientWithContext(r.Context(), &_extclients[i], logic.SkipViolations()))
+		extclients = append(extclients, *logic.ConvertSchemaExtclientToModelsExtClientWithContext(r.Context(), &_extclients[i], logic.SkipViolations(), withTags))
 	}
 	logic.AttachExtClientViolations(r.Context(), extclients)
 
@@ -352,6 +353,20 @@ func getExtClient(w http.ResponseWriter, r *http.Request) {
 	}
 	logic.SetDNSOnWgConfig(&gwNode, &client)
 	client.AllowedIPs = logic.GetExtclientAllowedIPs(r.Context(), client)
+
+	caller := r.Header.Get("user")
+	if r.Header.Get("ismaster") != "yes" && client.OwnerID != caller {
+		callerUser := &schema.User{Username: caller}
+		err = callerUser.GetWithMembership(r.Context())
+		if err != nil {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
+			return
+		}
+
+		if !logic.IsNetworkAdmin(r.Context(), callerUser, network) {
+			client.PrivateKey = ""
+		}
+	}
 
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(client)
@@ -645,13 +660,16 @@ func persistNewExtClient(ctx context.Context, node models.Node, host *schema.Hos
 	extclient.RemoteAccessClientID = custom.RemoteAccessClientID
 	extclient.IngressGatewayID = node.ID.String()
 	extclient.Network = node.Network
+	// tags are written to tag_members once the extclient is created.
+	var tags map[models.TagID]struct{}
 	if len(custom.Tags) > 0 {
 		resolved, err := resolveExtClientTags(ctx, node.Network, custom.Tags.Map())
 		if err != nil {
 			return extclient, err
 		}
-		extclient.Tags = resolved
-	} else if extclient.Tags == nil {
+		tags = resolved
+	}
+	if extclient.Tags == nil {
 		extclient.Tags = make(map[models.TagID]struct{})
 	}
 
@@ -758,6 +776,12 @@ func persistNewExtClient(ctx context.Context, node models.Node, host *schema.Hos
 	if err := logic.CreateExtClient(ctx, &extclient); err != nil {
 		releaseAddresses()
 		return extclient, err
+	}
+	if len(tags) > 0 {
+		if err := logic.SetTagMembers(ctx, parentNetwork, tags, schema.TagMemberSubjectTypeExtclient, extclient.ID); err != nil {
+			return extclient, err
+		}
+		extclient.Tags = tags
 	}
 	return extclient, nil
 }
@@ -1350,6 +1374,23 @@ func updateExtClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// same as create: tag names become <network>.<tag name>.
+	var tags map[models.TagID]struct{}
+	if update.Tags != nil {
+		tags, err = resolveExtClientTags(r.Context(), network, update.Tags.Map())
+		if err != nil {
+			errType := logic.Internal
+			if errors.Is(err, errExtClientTag) {
+				errType = logic.BadReq
+			}
+			logic.ReturnErrorResponse(w, r, logic.FormatError(err, errType))
+			return
+		}
+		if tags == nil {
+			tags = make(map[models.TagID]struct{})
+		}
+	}
+
 	if update.PublicKey != oldExtClient.PublicKey {
 		//remove old peer entry
 		replacePeers = true
@@ -1402,6 +1443,20 @@ func updateExtClient(w http.ResponseWriter, r *http.Request) {
 		)
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
 		return
+	}
+	if update.Tags != nil {
+		parentNetwork := &schema.Network{Name: newclient.Network}
+		err := parentNetwork.Get(r.Context())
+		if err == nil {
+			err = logic.SetTagMembers(r.Context(), parentNetwork, tags, schema.TagMemberSubjectTypeExtclient, newclient.ID)
+		}
+		if err != nil {
+			slog.Error("failed to update ext client tags", "user", r.Header.Get("user"), "id", newclient.ClientID, "network", newclient.Network, "error", err)
+			logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
+			return
+		}
+		// so the response has the new tags.
+		newclient.Tags = tags
 	}
 	logger.Log(0, r.Header.Get("user"), "updated ext client", update.ClientID)
 
@@ -1608,7 +1663,7 @@ func bulkDeleteExtClients(w http.ResponseWriter, r *http.Request) {
 					slog.Error("bulk extclient delete: gw host not found", "host_id", gwNode.HostID, "error", err)
 					continue
 				}
-				go mq.PublishSingleHostPeerUpdate(ctx, g, gwHost, nil, nil, clients, false, nil)
+				go mq.PublishSingleHostPeerUpdate(ctx, g, gwHost, nil, nil, clients, false, false, "", nil)
 
 			}
 			go mq.PublishPeerUpdate(ctx, false)

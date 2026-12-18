@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"github.com/gravitl/netmaker/db"
+	dbtypes "github.com/gravitl/netmaker/db/types"
 	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/logic"
 	"github.com/gravitl/netmaker/middleware"
@@ -21,6 +23,7 @@ import (
 	"github.com/gravitl/netmaker/scope"
 	"github.com/gravitl/netmaker/servercfg"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func dnsHandlers(r *mux.Router) {
@@ -41,10 +44,12 @@ func dnsHandlers(r *mux.Router) {
 		Methods(http.MethodPost)
 	r.HandleFunc("/api/dns/{network}/{domain}", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(deleteDNS)))).
 		Methods(http.MethodDelete)
+	r.HandleFunc("/api/v2/dns", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(listDNSPaginated)))).Methods(http.MethodGet).Queries("network", "{network}")
 	r.HandleFunc("/api/v1/nameserver", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(createNs)))).Methods(http.MethodPost).Queries("network", "{network}")
 	r.HandleFunc("/api/v1/nameserver", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(listNs)))).Methods(http.MethodGet).Queries("network", "{network}")
 	r.HandleFunc("/api/v1/nameserver", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(updateNs)))).Methods(http.MethodPut).Queries("network", "{network}")
 	r.HandleFunc("/api/v1/nameserver", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(deleteNs)))).Methods(http.MethodDelete).Queries("network", "{network}")
+	r.HandleFunc("/api/v2/nameserver", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(listNsPaginated)))).Methods(http.MethodGet).Queries("network", "{network}")
 	r.HandleFunc("/api/v1/nameserver/global", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(getGlobalNs)))).Methods(http.MethodGet).Queries("network", "{network}")
 }
 
@@ -204,6 +209,55 @@ func listNs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logic.ReturnSuccessResponseWithJson(w, r, list, "fetched nameservers")
+}
+
+// @Summary     List nameservers in a network (paginated)
+// @Router      /api/v2/nameserver [get]
+// @Tags        DNS
+// @Security    oauth
+// @Produce     json
+// @Param       network query string true "Network ID"
+// @Param       q query string false "Search across name, description, servers, match domains and domains"
+// @Param       page query int false "Page number"
+// @Param       per_page query int false "Items per page"
+// @Success     200 {object} models.PaginatedResponse
+// @Failure     400 {object} models.ErrorResponse
+// @Failure     500 {object} models.ErrorResponse
+func listNsPaginated(w http.ResponseWriter, r *http.Request) {
+	network := r.URL.Query().Get("network")
+	if network == "" {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network is required"), logic.BadReq))
+		return
+	}
+	err := (&schema.Network{Name: network}).Get(r.Context())
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network not found"), logic.BadReq))
+			return
+		}
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
+		return
+	}
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	page = max(page, 1)
+	perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+	if perPage < 1 || perPage > 100 {
+		perPage = 10
+	}
+	search := dbtypes.WithSearchQuery(r.URL.Query().Get("q"), "name", "description", "servers", "match_domains", "domains")
+
+	ns := schema.Nameserver{NetworkID: network}
+	list, err := ns.ListByNetwork(r.Context(), search, dbtypes.InAscOrder("name"), dbtypes.WithPagination(page, perPage))
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(fmt.Errorf("error listing nameservers: %w", err), logic.Internal))
+		return
+	}
+	total, err := ns.CountByNetwork(r.Context(), search)
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(fmt.Errorf("error counting nameservers: %w", err), logic.Internal))
+		return
+	}
+	logic.ReturnSuccessResponseWithJson(w, r, models.PaginatedResponse{Data: list, Page: page, PerPage: perPage, Total: total, TotalPages: max(1, (total+perPage-1)/perPage)}, "fetched nameservers")
 }
 
 // @Summary     Update Nameserver
@@ -532,6 +586,105 @@ func getDNS(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(dns)
+}
+
+// @Summary     List DNS records in a network (paginated)
+// @Router      /api/v2/dns [get]
+// @Tags        DNS
+// @Security    oauth
+// @Produce     json
+// @Param       network query string true "Network ID"
+// @Param       q query string false "Search across name, address and address6"
+// @Param       page query int false "Page number"
+// @Param       per_page query int false "Items per page"
+// @Success     200 {object} models.PaginatedResponse
+// @Failure     400 {object} models.ErrorResponse
+// @Failure     500 {object} models.ErrorResponse
+func listDNSPaginated(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	network := &schema.Network{Name: query.Get("network")}
+	if network.Name == "" {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network is required"), logic.BadReq))
+		return
+	}
+	err := network.Get(r.Context())
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network not found"), logic.BadReq))
+			return
+		}
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
+		return
+	}
+	page, _ := strconv.Atoi(query.Get("page"))
+	page = max(page, 1)
+	perPage, _ := strconv.Atoi(query.Get("per_page"))
+	if perPage < 1 || perPage > 100 {
+		perPage = 10
+	}
+
+	// names are stored without the network and default domain, so drop them from the search too.
+	q, domain := strings.ToLower(query.Get("q")), ""
+	if defaultDomain := logic.GetDefaultDomain(r.Context()); defaultDomain != "" {
+		domain = "." + defaultDomain
+	}
+	customFilters := []dbtypes.Option{
+		dbtypes.WithFilter("network_id", network.ID),
+		dbtypes.WithSearchQuery(strings.TrimSuffix(q, strings.ToLower(domain)), "name", "address", "address6"),
+	}
+	nodeFilters := []dbtypes.Option{
+		dbtypes.WithFilter("network_id", network.ID),
+		func(tx *gorm.DB) *gorm.DB {
+			// devices owned by users don't have a dns record.
+			return tx.Select("nodes_v1.address", "nodes_v1.address6").
+				InnerJoins("Host", tx.Session(&gorm.Session{NewDB: true}).Select("name")).
+				Where(`"Host".owner_username = '' OR "Host".owner_username IS NULL`)
+		},
+		dbtypes.WithSearchQuery(strings.TrimSuffix(q, strings.ToLower("."+network.Name+domain)), "Host.name", "address", "address6"),
+	}
+
+	entries, err := (&schema.DNSEntry{}).ListAll(r.Context(), append(customFilters, dbtypes.InAscOrder("name"), dbtypes.WithPagination(page, perPage))...)
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(fmt.Errorf("error listing custom dns records: %w", err), logic.Internal))
+		return
+	}
+	customTotal, err := (&schema.DNSEntry{}).Count(r.Context(), customFilters...)
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(fmt.Errorf("error counting custom dns records: %w", err), logic.Internal))
+		return
+	}
+	nodeTotal, err := (&schema.Node{}).Count(r.Context(), nodeFilters...)
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(fmt.Errorf("error counting node dns records: %w", err), logic.Internal))
+		return
+	}
+	total := customTotal + nodeTotal
+
+	list := make([]models.DNSEntry, 0, perPage)
+	for i := range entries {
+		entries[i].Network = network
+		entry := logic.ConvertSchemaDNSEntryToModelsDNSEntry(&entries[i])
+		entry.Name += domain
+		list = append(list, entry)
+	}
+
+	// fill the rest of the page with node records.
+	if remaining := perPage - len(list); remaining > 0 {
+		offset := max(0, (page-1)*perPage-customTotal)
+		nodes, err := (&schema.Node{}).ListAll(r.Context(), append(nodeFilters, dbtypes.InAscOrder("Host.name", "nodes_v1.id"), dbtypes.WithOffsetLimit(offset, remaining))...)
+		if err != nil {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(fmt.Errorf("error listing node dns records: %w", err), logic.Internal))
+			return
+		}
+		for _, node := range nodes {
+			entry := models.DNSEntry{Type: schema.DNSEntryType_Node, Name: node.Host.Name + "." + network.Name + domain, Network: network.Name}
+			// node addresses are stored as CIDRs.
+			entry.Address, _, _ = strings.Cut(node.Address, "/")
+			entry.Address6, _, _ = strings.Cut(node.Address6, "/")
+			list = append(list, entry)
+		}
+	}
+	logic.ReturnSuccessResponseWithJson(w, r, models.PaginatedResponse{Data: list, Page: page, PerPage: perPage, Total: total, TotalPages: max(1, (total+perPage-1)/perPage)}, "fetched dns records")
 }
 
 // @Summary     Create a new DNS entry

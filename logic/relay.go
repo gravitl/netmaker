@@ -102,7 +102,7 @@ func ValidateRelay(ctx context.Context, relay models.RelayRequest, update bool) 
 			return errors.New("cannot relay a auto relay node (" + relayedNodeID + ")")
 		}
 		if len(relayedNode.AutoRelayedPeers) > 0 {
-			ResetAutoRelayedPeer(ctx, &relayedNode)
+			_, _ = ResetAutoRelayedPeer(ctx, &relayedNode)
 		}
 	}
 	return nil
@@ -240,7 +240,7 @@ func UpdateRelayed(ctx context.Context, currentNode, newNode *models.Node) {
 	if len(updatenodes) > 0 {
 		for _, relayedNode := range updatenodes {
 			node := relayedNode
-			ResetAutoRelayedPeer(ctx, &node)
+			_, _ = ResetAutoRelayedPeer(ctx, &node)
 		}
 	}
 }
@@ -276,7 +276,7 @@ func RelayedAllowedIPs(ctx context.Context, g *PeerGraph, peer, node *models.Nod
 	if bypass {
 		// Only needed for access-filtering when BypassEgressRoutes is on; skip the
 		// DB lookup otherwise so unit tests without a store still work.
-		defaultPolicy, _ = GetDefaultPolicy(ctx, schema.NetworkID(node.Network), models.DevicePolicy)
+		defaultPolicy, _ = GetDefaultPolicy(ctx, schema.NetworkID(node.Network), schema.DevicePolicy)
 	}
 	excludeID := node.ID.String()
 	seen := map[string]struct{}{}
@@ -431,7 +431,7 @@ func GetAllowedIpsForRelayed(ctx context.Context, g *PeerGraph, relayed, relay *
 	}
 	acls := ListNetworkAccessAcls(ctx, schema.NetworkID(relay.Network))
 	eli, _ := (&schema.Egress{Network: relay.Network}).ListByNetwork(ctx)
-	defaultPolicy, _ := GetDefaultPolicy(ctx, schema.NetworkID(relay.Network), models.DevicePolicy)
+	defaultPolicy, _ := GetDefaultPolicy(ctx, schema.NetworkID(relay.Network), schema.DevicePolicy)
 	bypass := SelectedInternetEgressBypasses(relayed)
 	inetExitRouterIDs := InternetEgressRoutingNodeIDsFromList(eli)
 	for _, peer := range peers {

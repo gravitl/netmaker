@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"github.com/gravitl/netmaker/db"
 	dbtypes "github.com/gravitl/netmaker/db/types"
@@ -40,6 +41,10 @@ func autoRelayHandlers(r *mux.Router) {
 		Methods(http.MethodGet)
 	r.HandleFunc("/api/v1/node/{nodeid}/auto_relayed_peers", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(listAutoRelayedPeers)))).
 		Methods(http.MethodGet)
+	r.HandleFunc("/api/v1/node/{nodeid}/auto_relayed_peers/reset", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(resetNodeAutoRelayedPeers)))).
+		Methods(http.MethodPost)
+	r.HandleFunc("/api/v1/node/{nodeid}/auto_relayed_peers/{peerid}", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(clearNodeAutoRelayedPeer)))).
+		Methods(http.MethodDelete)
 }
 
 // @Summary     Get auto relay nodes
@@ -69,7 +74,7 @@ func getAutoRelayGws(w http.ResponseWriter, r *http.Request) {
 		)
 		return
 	}
-	defaultPolicy, err := logic.GetDefaultPolicy(r.Context(), schema.NetworkID(node.Network), models.DevicePolicy)
+	defaultPolicy, err := logic.GetDefaultPolicy(r.Context(), schema.NetworkID(node.Network), schema.DevicePolicy)
 	if err != nil {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
 		return
@@ -165,10 +170,30 @@ func listAutoRelayedPeers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var tagMembers map[string][]string
+	var tagNames map[string]string
+	if len(_nodes) > 0 {
+		// auto relayed peers are in the network of the node.
+		pageIDs := make([]string, 0, len(_nodes))
+		for _, _node := range _nodes {
+			pageIDs = append(pageIDs, _node.ID)
+		}
+		tagMembers, err = logic.ListTagMembers(r.Context(), schema.TagMemberSubjectTypeNode, _nodes[0].NetworkID, pageIDs...)
+		if err == nil {
+			tagNames, err = logic.ListTagNames(r.Context(), _nodes[0].NetworkID)
+		}
+		if err != nil {
+			err = fmt.Errorf("failed to fetch tags of auto relayed peers for node %s: %v", nodeid, err)
+			logger.Log(0, r.Header.Get("user"), err.Error())
+			logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
+			return
+		}
+	}
 	peers := make([]models.NodeWithHost, 0, len(_nodes))
 	for _, _node := range _nodes {
 		var peer models.NodeWithHost
 		peer.Fill(&_node)
+		peer.SetTags(logic.TagKeys(node.Network, tagMembers[_node.ID], tagNames))
 		peers = append(peers, peer)
 	}
 
@@ -191,6 +216,112 @@ func listAutoRelayedPeers(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	logic.ReturnSuccessResponseWithJson(w, r, response, "fetched auto relayed peers successfully")
+}
+
+// @Summary     Reset all auto-relayed peer connections for a node
+// @Router      /api/v1/node/{nodeid}/auto_relayed_peers/reset [post]
+// @Tags        Auto Relay
+// @Security    oauth
+// @Produce     json
+// @Param       nodeid path string true "Node ID"
+// @Success     200 {object} models.SuccessResponse
+// @Failure     400 {object} models.ErrorResponse
+// @Failure     500 {object} models.ErrorResponse
+func resetNodeAutoRelayedPeers(w http.ResponseWriter, r *http.Request) {
+	var params = mux.Vars(r)
+	nodeid := params["nodeid"]
+	node, err := logic.GetNodeByID(nodeid)
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "badrequest"))
+		return
+	}
+	peerIDs := make([]string, 0, len(node.AutoRelayedPeers))
+	for peerID := range node.AutoRelayedPeers {
+		peerIDs = append(peerIDs, peerID)
+	}
+	peerHostIDs := make([]uuid.UUID, 0, len(node.AutoRelayedPeers))
+	seenPeerHosts := make(map[uuid.UUID]struct{}, len(node.AutoRelayedPeers))
+	peersByID, peerErr := logic.GetNodesByIDs(r.Context(), peerIDs)
+	if peerErr == nil {
+		for _, peer := range peersByID {
+			if peer.HostID == uuid.Nil || peer.HostID == node.HostID {
+				continue
+			}
+			if _, ok := seenPeerHosts[peer.HostID]; ok {
+				continue
+			}
+			seenPeerHosts[peer.HostID] = struct{}{}
+			peerHostIDs = append(peerHostIDs, peer.HostID)
+		}
+	}
+	affectedHostIDs, err := logic.ResetAutoRelayedPeer(r.Context(), &node)
+	if err != nil {
+		slog.Error("failed to reset auto relayed peers", "node", nodeid, "error", err)
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
+		return
+	}
+	for _, hid := range affectedHostIDs {
+		if hid == uuid.Nil || hid == node.HostID {
+			continue
+		}
+		if _, ok := seenPeerHosts[hid]; ok {
+			continue
+		}
+		seenPeerHosts[hid] = struct{}{}
+		peerHostIDs = append(peerHostIDs, hid)
+	}
+	ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
+	go func() {
+		_ = mq.PublishPeerUpdateToHostForAutoRelay(ctx, true, node.HostID)
+		if len(peerHostIDs) > 0 {
+			_ = mq.PublishPeerUpdateToHostsForAutoRelay(ctx, node.HostID, peerHostIDs...)
+		}
+	}()
+	w.Header().Set("Content-Type", "application/json")
+	logic.ReturnSuccessResponse(w, r, "auto relayed peers reset successfully")
+}
+
+// @Summary     Clear one auto-relayed peer connection for a node
+// @Router      /api/v1/node/{nodeid}/auto_relayed_peers/{peerid} [delete]
+// @Tags        Auto Relay
+// @Security    oauth
+// @Produce     json
+// @Param       nodeid path string true "Node ID"
+// @Param       peerid path string true "Peer Node ID"
+// @Success     200 {object} models.SuccessResponse
+// @Failure     400 {object} models.ErrorResponse
+// @Failure     500 {object} models.ErrorResponse
+func clearNodeAutoRelayedPeer(w http.ResponseWriter, r *http.Request) {
+	var params = mux.Vars(r)
+	nodeid := params["nodeid"]
+	peerid := params["peerid"]
+	node, err := logic.GetNodeByID(nodeid)
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "badrequest"))
+		return
+	}
+	peerNode, err := logic.GetNodeByID(peerid)
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("peer not found"), "badrequest"))
+		return
+	}
+	clearResult, err := logic.ClearAutoRelayedPeerPair(&node, &peerNode)
+	ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
+	// Issue throttle-clear peer updates for whichever side persisted, even on
+	// partial failure, so hosts never keep stale state for a cleared pairing.
+	if clearResult.NodeCleared {
+		_ = mq.PublishPeerUpdateToHostsForAutoRelay(ctx, peerNode.HostID, node.HostID)
+	}
+	if clearResult.PeerCleared {
+		_ = mq.PublishPeerUpdateToHostsForAutoRelay(ctx, node.HostID, peerNode.HostID)
+	}
+	if err != nil {
+		slog.Error("failed to clear auto relayed peer pair", "node", nodeid, "peer", peerid, "error", err)
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	logic.ReturnSuccessResponse(w, r, "auto relayed peer cleared successfully")
 }
 
 // @Summary     Create AutoRelay node
@@ -571,20 +702,28 @@ func autoRelayMEUpdate(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			peerNode := *logic.ConvertSchemaNodeToModelsNodeWithContext(r.Context(), _peerNode, logic.SkipViolations())
-			delete(node.AutoRelayedPeers, peerNode.ID.String())
-			delete(peerNode.AutoRelayedPeers, node.ID.String())
-			logic.UpsertNode(&node)
-			logic.UpsertNode(&peerNode)
-			// only the unpaired nodes' configs change; skip the full mesh recompute
+			clearResult, err := logic.ClearAutoRelayedPeerPair(&node, &peerNode)
+			// only the unpaired nodes' configs change; skip the full mesh recompute.
+			// Issue throttle-clear updates for whichever side persisted, even on
+			// partial failure, so hosts never keep stale state for a cleared pairing.
 			ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
-			mq.PublishPeerUpdateToHosts(ctx, node.HostID, peerNode.HostID)
+			if clearResult.NodeCleared {
+				_ = mq.PublishPeerUpdateToHostsForAutoRelay(ctx, peerNode.HostID, node.HostID)
+			}
+			if clearResult.PeerCleared {
+				_ = mq.PublishPeerUpdateToHostsForAutoRelay(ctx, node.HostID, peerNode.HostID)
+			}
+			if err != nil {
+				logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
+				return
+			}
 			logic.ReturnSuccessResponse(w, r, "unrelayed successfully")
 			return
 		}
 		host := _node.Host
 		g, err := logic.LoadPeerGraph(r.Context())
 		if err == nil {
-			mq.PublishSingleHostPeerUpdate(r.Context(), g, host, nil, nil, nil, false, nil)
+			mq.PublishSingleHostPeerUpdate(r.Context(), g, host, nil, nil, nil, false, false, "", nil)
 		}
 		ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
 		go mq.PublishPeerUpdate(ctx, false)
