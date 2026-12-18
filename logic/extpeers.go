@@ -209,6 +209,45 @@ func GetNetworkExtClients(ctx context.Context, network string) ([]models.ExtClie
 	return extclients, nil
 }
 
+// GetNetworkExtClientsByIDs gets the ext clients on a network that match the
+// given ids or names. Identifiers that match nothing are left out.
+func GetNetworkExtClientsByIDs(ctx context.Context, network string, clientIDs []string) ([]models.ExtClient, error) {
+	var ids, names []string
+	for _, clientID := range clientIDs {
+		if IsExtClientID(clientID) {
+			ids = append(ids, clientID)
+		} else {
+			names = append(names, clientID)
+		}
+	}
+	if len(ids) == 0 && len(names) == 0 {
+		return []models.ExtClient{}, nil
+	}
+
+	table := (&schema.Extclient{}).TableName()
+	byIDsOrNames := func(query *gorm.DB) *gorm.DB {
+		switch {
+		case len(ids) > 0 && len(names) > 0:
+			return query.Where(fmt.Sprintf("(%s.id IN ? OR %s.name IN ?)", table, table), ids, names)
+		case len(ids) > 0:
+			return query.Where(fmt.Sprintf("%s.id IN ?", table), ids)
+		default:
+			return query.Where(fmt.Sprintf("%s.name IN ?", table), names)
+		}
+	}
+
+	_extclients, err := (&schema.Extclient{Network: &schema.Network{Name: network}}).ListByNetwork(ctx, byIDsOrNames)
+	if err != nil {
+		return nil, err
+	}
+
+	extclients := make([]models.ExtClient, 0, len(_extclients))
+	for i := range _extclients {
+		extclients = append(extclients, *ConvertSchemaExtclientToModelsExtClientWithContext(ctx, &_extclients[i], SkipViolations()))
+	}
+	return extclients, nil
+}
+
 // GetExtClient - gets a single ext client on a network by its id or its name
 func GetExtClient(ctx context.Context, clientid string, network string) (models.ExtClient, error) {
 	_extclient := &schema.Extclient{
