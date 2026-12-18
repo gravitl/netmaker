@@ -12,6 +12,7 @@ import (
 	"github.com/gravitl/netmaker/models"
 	"github.com/gravitl/netmaker/schema"
 	"github.com/gravitl/netmaker/scope"
+	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/exp/slog"
 	"gorm.io/gorm"
 )
@@ -553,6 +554,12 @@ func RegisterDevice(ctx context.Context, user *schema.User, newHost *schema.Host
 		if err := existing.Get(ctx); err != nil {
 			return empty, err
 		}
+
+		err = bcrypt.CompareHashAndPassword([]byte(existing.HostPass), []byte(newHost.HostPass))
+		if err != nil {
+			return empty, fmt.Errorf("error verifying host's identity: %w", err)
+		}
+
 		if existing.TenantID != "" && existing.TenantID != tenantID {
 			// Same Desktop machine moving to another MSP tenant (and often another
 			// user). Previous leave may have failed (new user cannot DELETE the
