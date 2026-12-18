@@ -530,6 +530,13 @@ func handleHostRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if newHost.HostPass == "" {
+		err = errors.New("host pass is required")
+		logger.Log(0, "error registering host:", err.Error())
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
+		return
+	}
+
 	if ok := logic.TryToUseEnrollmentKey(r.Context(), enrollmentKey); !ok {
 		logger.Log(0, "host", newHost.ID.String(), newHost.Name, "failed registration")
 		logic.ReturnErrorResponse(w, r, logic.FormatError(fmt.Errorf("invalid enrollment key"), "badrequest"))
