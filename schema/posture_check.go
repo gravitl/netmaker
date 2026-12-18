@@ -9,6 +9,7 @@ import (
 	dbtypes "github.com/gravitl/netmaker/db/types"
 	"github.com/gravitl/netmaker/scope"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 const postureChecksTable = "posture_checks"
@@ -175,13 +176,26 @@ func (p *PostureCheck) ListAll(ctx context.Context) ([]PostureCheck, error) {
 	return postureChecks, err
 }
 
-func (p *PostureCheck) ListByNetwork(ctx context.Context) (pcli []PostureCheck, err error) {
+func (p *PostureCheck) ListByNetwork(ctx context.Context, options ...dbtypes.Option) (pcli []PostureCheck, err error) {
+	err = p.networkQuery(ctx, options...).Find(&pcli).Error
+	return
+}
+
+func (p *PostureCheck) CountByNetwork(ctx context.Context, options ...dbtypes.Option) (int, error) {
+	var count int64
+	err := p.networkQuery(ctx, options...).Count(&count).Error
+	return int(count), err
+}
+
+func (p *PostureCheck) networkQuery(ctx context.Context, options ...dbtypes.Option) *gorm.DB {
 	query := db.FromContext(ctx).Model(&PostureCheck{}).Where("network_id = ?", p.NetworkID)
 	if tenantID := scope.ID(ctx); tenantID != "" {
 		query = dbtypes.WithFilter(fmt.Sprintf("%s.tenant_id", postureChecksTable), tenantID)(query)
 	}
-	err = query.Find(&pcli).Error
-	return
+	for _, opt := range options {
+		query = opt(query)
+	}
+	return query
 }
 
 func (p *PostureCheck) Delete(ctx context.Context, options ...dbtypes.Option) error {
