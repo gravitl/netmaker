@@ -12,6 +12,7 @@ import (
 	"github.com/gravitl/netmaker/models"
 	"github.com/gravitl/netmaker/schema"
 	"github.com/gravitl/netmaker/scope"
+	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/exp/slog"
 	"gorm.io/gorm"
 )
@@ -194,9 +195,6 @@ func VerifyDeviceHostAccess(ctx context.Context, username, hostIDStr string) (*s
 			return nil, errors.New("host not found")
 		}
 		return nil, err
-	}
-	if host.OwnerUsername == "" {
-		EnsureHostOwner(host, username)
 	}
 	if host.OwnerUsername != username {
 		return nil, errors.New("host does not belong to user")
@@ -536,6 +534,10 @@ func RegisterDevice(ctx context.Context, user *schema.User, newHost *schema.Host
 		return empty, err
 	}
 
+	if newHost.HostPass == "" {
+		return empty, errors.New("host pass is required")
+	}
+
 	var host *schema.Host
 	if !HostExists(newHost) {
 		newHost.PersistentKeepalive = models.DefaultPersistentKeepAlive
@@ -553,6 +555,12 @@ func RegisterDevice(ctx context.Context, user *schema.User, newHost *schema.Host
 		if err := existing.Get(ctx); err != nil {
 			return empty, err
 		}
+
+		err = bcrypt.CompareHashAndPassword([]byte(existing.HostPass), []byte(newHost.HostPass))
+		if err != nil {
+			return empty, fmt.Errorf("error verifying host's identity: %w", err)
+		}
+
 		if existing.TenantID != "" && existing.TenantID != tenantID {
 			// Same Desktop machine moving to another MSP tenant (and often another
 			// user). Previous leave may have failed (new user cannot DELETE the
