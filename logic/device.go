@@ -36,6 +36,10 @@ var (
 	CleanupDeviceHostForOwnershipTransfer = DefaultCleanupDeviceHostForOwnershipTransfer
 )
 
+var (
+	ErrHostVerificationFailed = errors.New("error verifying host's identity")
+)
+
 // DefaultCleanupDeviceHostForOwnershipTransfer removes pending joins and network nodes from a host.
 func DefaultCleanupDeviceHostForOwnershipTransfer(ctx context.Context, host *schema.Host) error {
 	if host == nil {
@@ -558,7 +562,7 @@ func RegisterDevice(ctx context.Context, user *schema.User, newHost *schema.Host
 
 		err = bcrypt.CompareHashAndPassword([]byte(existing.HostPass), []byte(newHost.HostPass))
 		if err != nil {
-			return empty, fmt.Errorf("error verifying host's identity: %w", err)
+			return empty, ErrHostVerificationFailed
 		}
 
 		if existing.TenantID != "" && existing.TenantID != tenantID {
