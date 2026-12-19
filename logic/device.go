@@ -534,6 +534,10 @@ func RegisterDevice(ctx context.Context, user *schema.User, newHost *schema.Host
 		return empty, err
 	}
 
+	if newHost.HostPass == "" {
+		return empty, errors.New("host pass is required")
+	}
+
 	var host *schema.Host
 	if !HostExists(newHost) {
 		newHost.PersistentKeepalive = models.DefaultPersistentKeepAlive
