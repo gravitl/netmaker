@@ -533,7 +533,7 @@ func handleHostRegister(w http.ResponseWriter, r *http.Request) {
 	if newHost.HostPass == "" {
 		err = errors.New("host pass is required")
 		logger.Log(0, "error registering host:", err.Error())
-		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "badrequest"))
 		return
 	}
 
