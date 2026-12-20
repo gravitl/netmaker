@@ -7,11 +7,6 @@ import (
 	"github.com/gravitl/netmaker/models"
 )
 
-// GetLogs - fetch Netmaker server logs
-func GetLogs() string {
-	return get("/api/logs")
-}
-
 // GetServerInfo - fetch minimal server info
 func GetServerInfo() *models.ServerConfig {
 	return request[models.ServerConfig](http.MethodGet, "/api/server/getserverinfo", nil)

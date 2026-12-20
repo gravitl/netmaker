@@ -16,6 +16,7 @@ import (
 	"os"
 	"strings"
 
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -230,6 +231,26 @@ func WhereHasKey(col, key string) clause.Expr {
 		return clause.Expr{SQL: fmt.Sprintf("jsonb_exists(%s, ?::text)", col), Vars: []interface{}{keyVar(d, key)}}
 	default:
 		return clause.Expr{SQL: fmt.Sprintf("json_type(%s, ?) IS NOT NULL", col), Vars: []interface{}{keyVar(d, key)}}
+	}
+}
+
+// WhereHasKeyIn matches rows where any key of col is returned by query, a
+// single-column subquery.
+//
+//	db.Where(expr.WhereHasKeyIn("meta", db.Table("themes").Select("name"))).Find(&rows)
+func WhereHasKeyIn(col string, query *gorm.DB) clause.Expr {
+	switch CurrentDialect() {
+	case DialectPostgres:
+		// A nil map is stored as JSON null, which jsonb_object_keys rejects.
+		return clause.Expr{
+			SQL:  fmt.Sprintf("EXISTS (SELECT 1 FROM jsonb_object_keys(CASE WHEN jsonb_typeof(%s) = 'object' THEN %s ELSE '{}'::jsonb END) AS t(key) WHERE t.key IN (?))", col, col),
+			Vars: []interface{}{query},
+		}
+	default:
+		return clause.Expr{
+			SQL:  fmt.Sprintf("EXISTS (SELECT 1 FROM json_each(%s) AS t WHERE t.key IN (?))", col),
+			Vars: []interface{}{query},
+		}
 	}
 }
 

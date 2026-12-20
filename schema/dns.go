@@ -10,6 +10,7 @@ import (
 	dbtypes "github.com/gravitl/netmaker/db/types"
 	"github.com/gravitl/netmaker/scope"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 const nameserversTable = "nameservers"
@@ -68,13 +69,26 @@ func (ns *Nameserver) ListAll(ctx context.Context) (dnsli []Nameserver, err erro
 	return
 }
 
-func (ns *Nameserver) ListByNetwork(ctx context.Context) (dnsli []Nameserver, err error) {
+func (ns *Nameserver) ListByNetwork(ctx context.Context, options ...dbtypes.Option) (dnsli []Nameserver, err error) {
+	err = ns.networkQuery(ctx, options...).Find(&dnsli).Error
+	return
+}
+
+func (ns *Nameserver) CountByNetwork(ctx context.Context, options ...dbtypes.Option) (int, error) {
+	var count int64
+	err := ns.networkQuery(ctx, options...).Count(&count).Error
+	return int(count), err
+}
+
+func (ns *Nameserver) networkQuery(ctx context.Context, options ...dbtypes.Option) *gorm.DB {
 	query := db.FromContext(ctx).Model(&Nameserver{}).Where("network_id = ?", ns.NetworkID)
 	if tenantID := scope.ID(ctx); tenantID != "" {
 		query = dbtypes.WithFilter(fmt.Sprintf("%s.tenant_id", nameserversTable), tenantID)(query)
 	}
-	err = query.Find(&dnsli).Error
-	return
+	for _, opt := range options {
+		query = opt(query)
+	}
+	return query
 }
 
 func (ns *Nameserver) Delete(ctx context.Context, options ...dbtypes.Option) error {

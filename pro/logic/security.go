@@ -200,6 +200,26 @@ func OrgPermissionsCheck(username string, r *http.Request) error {
 	return errors.New("access denied")
 }
 
+var selfServiceRoutes = map[string]map[string]struct{}{
+	"/api/users/{username}":                    {http.MethodGet: {}, http.MethodPut: {}},
+	"/api/users/{username}/settings":           {http.MethodGet: {}, http.MethodPut: {}},
+	"/api/users/{username}/validate-identity":  {http.MethodPost: {}},
+	"/api/users/{username}/auth/init-totp":     {http.MethodPost: {}},
+	"/api/users/{username}/auth/complete-totp": {http.MethodPost: {}},
+	"/api/users/{username}/remote_access_gw":   {http.MethodGet: {}},
+	"/api/v1/users":                            {http.MethodGet: {}},
+	"/api/v1/users/access_token":               {http.MethodGet: {}},
+	"/api/v1/users/logout":                     {http.MethodPost: {}},
+}
+
+func isSelfServiceRequest(username, route string, r *http.Request) bool {
+	if username == "" || mux.Vars(r)["username"] != username {
+		return false
+	}
+	_, ok := selfServiceRoutes[route][r.Method]
+	return ok
+}
+
 func TenantPermissionsCheck(username string, r *http.Request) error {
 	// Same rationale as NetworkPermissionsCheck: device handlers enforce their own RBAC.
 	if isDeviceAPIRequest(r) {
@@ -232,8 +252,7 @@ func TenantPermissionsCheck(username string, r *http.Request) error {
 		if r.Method == http.MethodGet {
 			return nil
 		} else {
-			if (r.Method == http.MethodPut || r.Method == http.MethodPost) &&
-				strings.Contains(r.URL.Path, "/api/users/"+username) {
+			if isSelfServiceRequest(username, route, r) {
 				return nil
 			}
 
@@ -268,7 +287,7 @@ func TenantPermissionsCheck(username string, r *http.Request) error {
 		strings.Contains(r.URL.Path, "/api/v1/jit_user/networks") {
 		return nil
 	}
-	if targetRsrc == schema.UserRsrc.String() && username == targetRsrcID && (r.Method != http.MethodDelete) {
+	if isSelfServiceRequest(username, route, r) {
 		return nil
 	}
 	if r.Method == http.MethodGet && targetRsrc == schema.UserActivityRsrc.String() && route == "/api/v1/user/activity" {
