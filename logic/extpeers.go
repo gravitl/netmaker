@@ -516,6 +516,11 @@ func GetExtPeers(ctx context.Context, g *PeerGraph, node, peer *models.Node, add
 			logger.Log(1, "error parsing ext pub key:", err.Error())
 			continue
 		}
+		psk, err := ExtClientStaticPSKKey(ctx, &extPeer)
+		if err != nil {
+			logger.Log(1, "error opening static PSK for ext client", extPeer.ClientID, err.Error())
+			continue
+		}
 
 		var allowedips []net.IPNet
 		var peer wgtypes.PeerConfig
@@ -556,7 +561,7 @@ func GetExtPeers(ctx context.Context, g *PeerGraph, node, peer *models.Node, add
 			AllowedIPs:        allowedips,
 			// ExtClient PSK ownership is STATIC or NONE. Always set a non-nil
 			// key: real PSK when enabled, zero key to clear when disabled.
-			PresharedKey: ExtClientStaticPSKKey(ctx, &extPeer),
+			PresharedKey: psk,
 		}
 		peers = append(peers, peer)
 		peerInfo := models.IDandAddr{

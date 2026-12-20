@@ -55,7 +55,10 @@ func TestEnsureAndClearStaticPSK(t *testing.T) {
 	if c.EnableStaticPQC || c.StaticPSKEnc != "" {
 		t.Fatal("clear failed")
 	}
-	z := ExtClientStaticPSKKey(ctx, c)
+	z, err := ExtClientStaticPSKKey(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if z == nil {
 		t.Fatal("expected zero key pointer")
 	}
@@ -83,13 +86,27 @@ func TestExtClientStaticPSKKeyEnabled(t *testing.T) {
 		EnableStaticPQC: true,
 		StaticPSKEnc:    enc,
 	}
-	got := ExtClientStaticPSKKey(ctx, c)
+	got, err := ExtClientStaticPSKKey(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got == nil || *got != key {
 		t.Fatal("expected real PSK")
 	}
 	b64, err := ExtClientStaticPSKBase64(ctx, c)
 	if err != nil || b64 == "" {
 		t.Fatal("expected base64 psk")
+	}
+
+	got, err = ExtClientStaticPSKKey(ctx, &models.ExtClient{
+		EnableStaticPQC: true,
+		StaticPSKEnc:    "not-valid-ciphertext",
+	})
+	if err == nil {
+		t.Fatal("expected decrypt error")
+	}
+	if got != nil {
+		t.Fatal("decrypt failure must not return a zero key")
 	}
 }
 
@@ -109,8 +126,8 @@ func TestUniqueStaticPSKs(t *testing.T) {
 
 func TestRedactExtClientSecrets(t *testing.T) {
 	c := &models.ExtClient{
-		PrivateKey:   "priv",
-		StaticPSKEnc: "sealed",
+		PrivateKey:      "priv",
+		StaticPSKEnc:    "sealed",
 		EnableStaticPQC: true,
 	}
 	RedactExtClientSecrets(c)

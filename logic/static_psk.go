@@ -27,10 +27,10 @@ const (
 )
 
 var (
-	ErrStaticPSKNotEnabled   = errors.New("static PSK is not enabled for this extclient")
-	ErrStaticPSKMissing      = errors.New("static PSK ciphertext missing")
-	ErrStaticPSKDecrypt      = errors.New("failed to decrypt static PSK")
-	ErrMasterKeyMissing      = errors.New("server master key is required to seal static PSKs")
+	ErrStaticPSKNotEnabled    = errors.New("static PSK is not enabled for this extclient")
+	ErrStaticPSKMissing       = errors.New("static PSK ciphertext missing")
+	ErrStaticPSKDecrypt       = errors.New("failed to decrypt static PSK")
+	ErrMasterKeyMissing       = errors.New("server master key is required to seal static PSKs")
 	ErrIngressHostPQCDisabled = errors.New("static PSK requires Post-Quantum Protection enabled on the ingress gateway host")
 )
 
@@ -233,20 +233,21 @@ func ApplyStaticPSKLifecycle(ctx context.Context, old, newClient *models.ExtClie
 
 // ExtClientStaticPSKKey returns the WireGuard PSK pointer for peer configure:
 // non-nil real key when STATIC is on; non-nil zero key when off (clears device PSK).
-func ExtClientStaticPSKKey(ctx context.Context, client *models.ExtClient) *wgtypes.Key {
+// Decrypt failures return an error so callers do not push a zero key and wipe
+// an installed gateway PSK.
+func ExtClientStaticPSKKey(ctx context.Context, client *models.ExtClient) (*wgtypes.Key, error) {
 	var zero wgtypes.Key
 	if client == nil || !client.EnableStaticPQC || client.StaticPSKEnc == "" {
 		z := zero
-		return &z
+		return &z, nil
 	}
 	pt, err := OpenStaticPSK(ctx, client.StaticPSKEnc)
 	if err != nil {
-		z := zero
-		return &z
+		return nil, err
 	}
 	var k wgtypes.Key
 	copy(k[:], pt)
-	return &k
+	return &k, nil
 }
 
 // ExtClientStaticPSKBase64 returns base64 PSK for conf/QR, or empty if disabled.

@@ -30,7 +30,10 @@ import (
 	"gorm.io/gorm"
 )
 
-const pqcSignalRateLimitMax = 10
+const (
+	pqcSignalRateLimitMax = 10
+	pqcSignalRateMapMax   = 4096
+)
 
 var (
 	pqcSignalRateMu sync.Mutex
@@ -47,19 +50,38 @@ func allowPQCSignal(fromHostID, toHostID string) bool {
 	pqcSignalRateMu.Lock()
 	defer pqcSignalRateMu.Unlock()
 
+	evictExpiredPQCSignalRatesLocked(windowStart)
+
 	times := pqcSignalRates[key]
-	filtered := times[:0]
+	filtered := make([]time.Time, 0, len(times))
 	for _, t := range times {
 		if t.After(windowStart) {
 			filtered = append(filtered, t)
 		}
 	}
-	if len(filtered) >= pqcSignalRateLimitMax {
+	if len(filtered) == 0 {
+		delete(pqcSignalRates, key)
+	} else {
 		pqcSignalRates[key] = filtered
+	}
+	if len(filtered) >= pqcSignalRateLimitMax {
 		return false
 	}
 	pqcSignalRates[key] = append(filtered, now)
+	if len(pqcSignalRates) > pqcSignalRateMapMax {
+		evictExpiredPQCSignalRatesLocked(windowStart)
+	}
 	return true
+}
+
+// evictExpiredPQCSignalRatesLocked drops keys whose newest timestamp is outside
+// the one-minute window. Caller must hold pqcSignalRateMu.
+func evictExpiredPQCSignalRatesLocked(windowStart time.Time) {
+	for k, times := range pqcSignalRates {
+		if len(times) == 0 || !times[len(times)-1].After(windowStart) {
+			delete(pqcSignalRates, k)
+		}
+	}
 }
 
 func isPQCSignalAction(action models.SignalAction) bool {
@@ -1608,10 +1630,6 @@ func signalPeer(w http.ResponseWriter, r *http.Request) {
 			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal expiry_unix is in the past"), logic.BadReq))
 			return
 		}
-		if !allowPQCSignal(currentHost.ID.String(), signal.ToHostID) {
-			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal rate limit exceeded"), logic.BadReq))
-			return
-		}
 	}
 	toNode, err := logic.GetNodeByID(signal.ToNodeID)
 	if err != nil || toNode.Network != fromNode.Network || toNode.HostID.String() != signal.ToHostID {
@@ -1649,6 +1667,12 @@ func signalPeer(w http.ResponseWriter, r *http.Request) {
 			logic.FormatError(errors.New("failed to signal, peer not found"), "badrequest"),
 		)
 		return
+	}
+	if isPQCSignalAction(signal.Action) {
+		if !allowPQCSignal(currentHost.ID.String(), peerHost.ID.String()) {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal rate limit exceeded"), logic.BadReq))
+			return
+		}
 	}
 	err = mq.HostUpdate(&models.HostUpdate{
 		Action: models.SignalHost,
