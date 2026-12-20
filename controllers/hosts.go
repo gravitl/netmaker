@@ -31,8 +31,9 @@ import (
 )
 
 const (
-	pqcSignalRateLimitMax = 10
+	pqcSignalRateLimitMax = 60
 	pqcSignalRateMapMax   = 4096
+	pqcSignalPayloadMax   = 16 << 10
 )
 
 var (
@@ -41,7 +42,7 @@ var (
 )
 
 // allowPQCSignal enforces a simple in-memory per from→to host rate limit
-// for PQC recovery signals (max 10 per minute).
+// for PQC signals (max 60 per minute).
 func allowPQCSignal(fromHostID, toHostID string) bool {
 	key := fromHostID + "->" + toHostID
 	now := time.Now()
@@ -86,7 +87,7 @@ func evictExpiredPQCSignalRatesLocked(windowStart time.Time) {
 
 func isPQCSignalAction(action models.SignalAction) bool {
 	switch action {
-	case models.PQCInvalidate, models.PQCRecoveryAck, models.PQCRecoveryCommit, models.PQCRecoveryStatus:
+	case models.PQCInvalidate, models.PQCExchange:
 		return true
 	default:
 		return false
@@ -768,6 +769,20 @@ func hostUpdateFallback(w http.ResponseWriter, r *http.Request) {
 		if _, errResp := bindSignalToHost(r, currentHost, &hostUpdate.Signal); errResp != nil {
 			logic.ReturnErrorResponse(w, r, *errResp)
 			return
+		}
+		if isPQCSignalAction(hostUpdate.Signal.Action) {
+			if hostUpdate.Signal.Payload == "" {
+				logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal payload is required"), logic.BadReq))
+				return
+			}
+			if len(hostUpdate.Signal.Payload) > pqcSignalPayloadMax {
+				logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal payload is too large"), logic.BadReq))
+				return
+			}
+			if !allowPQCSignal(currentHost.ID.String(), hostUpdate.Signal.ToHostID) {
+				logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal rate limit exceeded"), logic.BadReq))
+				return
+			}
 		}
 	}
 	switch hostUpdate.Action {
@@ -1620,14 +1635,12 @@ func signalPeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if isPQCSignalAction(signal.Action) {
-		if signal.Action == models.PQCInvalidate || signal.Action == models.PQCRecoveryCommit {
-			if signal.RecoveryID == "" {
-				logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("recovery_id is required for this PQC signal"), logic.BadReq))
-				return
-			}
+		if signal.Payload == "" {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal payload is required"), logic.BadReq))
+			return
 		}
-		if signal.ExpiryUnix != 0 && signal.ExpiryUnix < time.Now().Unix() {
-			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal expiry_unix is in the past"), logic.BadReq))
+		if len(signal.Payload) > pqcSignalPayloadMax {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal payload is too large"), logic.BadReq))
 			return
 		}
 	}

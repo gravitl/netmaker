@@ -166,12 +166,8 @@ const (
 	RelayME SignalAction = "RELAY_ME"
 	// PQCInvalidate - invalidate a post-quantum PSK negotiation
 	PQCInvalidate SignalAction = "PQC_INVALIDATE"
-	// PQCRecoveryAck - acknowledge PQC recovery
-	PQCRecoveryAck SignalAction = "PQC_RECOVERY_ACK"
-	// PQCRecoveryCommit - commit PQC recovery
-	PQCRecoveryCommit SignalAction = "PQC_RECOVERY_COMMIT"
-	// PQCRecoveryStatus - report PQC recovery status
-	PQCRecoveryStatus SignalAction = "PQC_RECOVERY_STATUS"
+	// PQCExchange - WG-wrapped PQ AKE frame relayed before the first tunnel
+	PQCExchange SignalAction = "PQC_EXCHANGE"
 )
 
 // HostUpdate - struct for host update
@@ -211,4 +207,6 @@ type Signal struct {
 	ProtocolVersion      uint16           `json:"protocol_version,omitempty"`
 	KeyEpoch             uint64           `json:"key_epoch,omitempty"`
 	ExpiryUnix           int64            `json:"expiry_unix,omitempty"`
+	// Payload is the WG-wrapped inner PQC message. The server relays it and does not decrypt it.
+	Payload string `json:"payload,omitempty"`
 }
