@@ -37,6 +37,12 @@ func DeleteNetwork(ctx context.Context, network string, force bool, done chan st
 		return err
 	}
 
+	nodeCount, err := GetNetworkNonServerNodeCount(ctx, network)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		// the nodes are unknown, deleting the network would orphan them.
+		return err
+	}
+
 	defer func(ctx context.Context) {
 		// Delete default network enrollment key
 		keys, _ := GetAllEnrollmentKeys(ctx)
