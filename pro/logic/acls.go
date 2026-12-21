@@ -720,29 +720,7 @@ func AddTagMapWithStaticNodes(ctx context.Context, netID schema.NetworkID,
 		if extclient.RemoteAccessClientID != "" {
 			continue
 		}
-		tagNodesMap[models.TagID(extclient.ClientID)] = []models.Node{
-			{
-				IsStatic:   true,
-				StaticNode: extclient,
-			},
-		}
-		if extclient.Tags == nil {
-			continue
-		}
-
-		if extclient.Mutex != nil {
-			extclient.Mutex.Lock()
-		}
-		for tagID := range extclient.Tags {
-			if tagID == models.TagID(extclient.ClientID) {
-				continue
-			}
-			tagNodesMap[tagID] = append(tagNodesMap[tagID], models.ConvertToStaticNode(extclient))
-			tagNodesMap["*"] = append(tagNodesMap["*"], models.ConvertToStaticNode(extclient))
-		}
-		if extclient.Mutex != nil {
-			extclient.Mutex.Unlock()
-		}
+		logic.IndexNonRACExtClientInTagMap(tagNodesMap, extclient)
 	}
 	return tagNodesMap
 }
