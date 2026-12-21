@@ -51,6 +51,8 @@ func extClientHandlers(r *mux.Router) {
 		Methods(http.MethodGet)
 	r.HandleFunc("/api/extclients/{network}/{clientid}", middleware.Scope(scope.TenantScope, logic.SecurityCheck(false, http.HandlerFunc(updateExtClient)))).
 		Methods(http.MethodPut)
+	r.HandleFunc("/api/extclients/{network}/{clientid}/static_psk/regenerate", middleware.Scope(scope.TenantScope, logic.SecurityCheck(false, http.HandlerFunc(regenerateExtClientStaticPSK)))).
+		Methods(http.MethodPost)
 	r.HandleFunc("/api/extclients/{network}/{clientid}", middleware.Scope(scope.TenantScope, logic.SecurityCheck(false, http.HandlerFunc(deleteExtClient)))).
 		Methods(http.MethodDelete)
 	r.HandleFunc("/api/v1/extclients/{network}/bulk", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(bulkDeleteExtClients)))).
@@ -108,7 +110,7 @@ func getNetworkExtClients(w http.ResponseWriter, r *http.Request) {
 	}
 	logic.AttachExtClientViolations(r.Context(), extclients)
 	for i := range extclients {
-		extclients[i].PrivateKey = ""
+		logic.RedactExtClientSecrets(&extclients[i])
 	}
 
 	w.WriteHeader(http.StatusOK)
@@ -253,7 +255,7 @@ func listNetworkExtClients(w http.ResponseWriter, r *http.Request) {
 		if err := logic.SaveExtClient(r.Context(), &extclients[i]); err != nil {
 			slog.Error("failed to persist extclient status", "id", extclients[i].ClientID, "error", err)
 		}
-		extclients[i].PrivateKey = ""
+		logic.RedactExtClientSecrets(&extclients[i])
 	}
 
 	logger.Log(2, r.Header.Get("user"), "fetched extclients in network", networkName)
@@ -310,7 +312,7 @@ func getAllExtClients(w http.ResponseWriter, r *http.Request) {
 	}
 	logic.AttachExtClientViolations(r.Context(), clients)
 	for i := range clients {
-		clients[i].PrivateKey = ""
+		logic.RedactExtClientSecrets(&clients[i])
 	}
 	logic.SortExtClient(clients[:])
 	w.WriteHeader(http.StatusOK)
@@ -353,6 +355,7 @@ func getExtClient(w http.ResponseWriter, r *http.Request) {
 	}
 	logic.SetDNSOnWgConfig(&gwNode, &client)
 	client.AllowedIPs = logic.GetExtclientAllowedIPs(r.Context(), client)
+	logic.RedactExtClientSecrets(&client)
 
 	caller := r.Header.Get("user")
 	if r.Header.Get("ismaster") != "yes" && client.OwnerID != caller {
@@ -573,6 +576,15 @@ func getExtClientConf(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	pskLine := ""
+	if pskB64, err := logic.ExtClientStaticPSKBase64(r.Context(), &client); err != nil {
+		slog.Error("failed to open static PSK for extclient conf", "client", client.ClientID, "error", err)
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
+		return
+	} else if pskB64 != "" {
+		pskLine = fmt.Sprintf("PresharedKey = %s\n", pskB64)
+	}
+
 	config := fmt.Sprintf(`[Interface]
 Address = %s
 PrivateKey = %s
@@ -583,7 +595,7 @@ MTU = %d
 
 [Peer]
 PublicKey = %s
-AllowedIPs = %s
+%sAllowedIPs = %s
 Endpoint = %s
 %s
 
@@ -594,10 +606,34 @@ Endpoint = %s
 		postUp.String(),
 		postDown.String(),
 		host.PublicKey,
+		pskLine,
 		newAllowedIPs,
 		gwendpoint,
 		keepalive,
 	)
+
+	logic.LogEvent(r.Context(), &models.Event{
+		Action: schema.Sync,
+		Source: models.Subject{
+			ID:   r.Header.Get("user"),
+			Name: r.Header.Get("user"),
+			Type: schema.UserSub,
+		},
+		TriggeredBy: r.Header.Get("user"),
+		Target: models.Subject{
+			ID:   client.ID,
+			Name: client.ClientID,
+			Type: schema.DeviceSub,
+			Info: map[string]any{
+				"action":             "extclient_config_download",
+				"config_type":        params["type"],
+				"enable_static_pqc":  client.EnableStaticPQC,
+				"static_psk_version": client.StaticPSKVersion,
+			},
+		},
+		NetworkID: schema.NetworkID(client.Network),
+		Origin:    schema.Dashboard,
+	})
 
 	if params["type"] == "qr" {
 		bytes, err := qrcode.Encode(config, qrcode.Low, -5)
@@ -769,6 +805,11 @@ func persistNewExtClient(ctx context.Context, node models.Node, host *schema.Hos
 
 	extclient.LastModified = time.Now().Unix()
 	if err := logic.ApplyExtClientInternetEgressSelection(ctx, &extclient, node.ID.String(), &custom); err != nil {
+		releaseAddresses()
+		return extclient, err
+	}
+
+	if err := logic.ApplyStaticPSKLifecycle(ctx, nil, &extclient, custom.EnableStaticPQC); err != nil {
 		releaseAddresses()
 		return extclient, err
 	}
@@ -1007,11 +1048,101 @@ func createExtClient(w http.ResponseWriter, r *http.Request) {
 	// AllowedIPs are filled by the read APIs, as in the bulk create path. Computing
 	// them here scans every client on the network, which is a needless cost per
 	// create once a network holds thousands of them.
+	extclient.StaticPSKEnc = ""
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(extclient)
 
 	ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
 	go publishExtClientCreatePeerUpdate(ctx)
+}
+
+// @Summary     Regenerate static WireGuard PSK for an ExtClient
+// @Router      /api/extclients/{network}/{clientid}/static_psk/regenerate [post]
+// @Tags        Config Files
+// @Security    oauth
+// @Produce     json
+// @Param       network path string true "Network ID"
+// @Param       clientid path string true "Client ID (uuid) or name"
+// @Success     200 {object} models.ExtClient
+// @Failure     400 {object} models.ErrorResponse
+// @Failure     403 {object} models.ErrorResponse
+// @Failure     500 {object} models.ErrorResponse
+func regenerateExtClientStaticPSK(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	params := mux.Vars(r)
+	clientid := params["clientid"]
+	network := params["network"]
+	client, err := logic.GetExtClient(r.Context(), clientid, network)
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
+		return
+	}
+
+	username := r.Header.Get("user")
+	if r.Header.Get("ismaster") != "yes" {
+		user := &schema.User{
+			Username: username,
+		}
+		err := user.GetWithMembership(r.Context())
+		if err == nil {
+			if user.PlatformRoleID != schema.SuperAdminRole &&
+				user.PlatformRoleID != schema.AdminRole &&
+				!(user.PlatformRoleID == schema.PlatformUser && logic.IsNetworkAdmin(r.Context(), user, network)) &&
+				user.Username != client.OwnerID {
+				err = fmt.Errorf("access denied")
+				logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Forbidden))
+				return
+			}
+		}
+	}
+
+	if err := logic.RegenerateStaticPSK(r.Context(), &client); err != nil {
+		errType := logic.BadReq
+		if errors.Is(err, logic.ErrIngressHostPQCDisabled) {
+			errType = logic.Forbidden
+		}
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, errType))
+		return
+	}
+	if err := logic.SaveExtClient(r.Context(), &client); err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
+		return
+	}
+	logic.InvalidateHostPeerCaches(r.Context())
+	logic.LogEvent(r.Context(), &models.Event{
+		Action: schema.RefreshKey,
+		Source: models.Subject{
+			ID:   r.Header.Get("user"),
+			Name: r.Header.Get("user"),
+			Type: schema.UserSub,
+		},
+		TriggeredBy: r.Header.Get("user"),
+		Target: models.Subject{
+			ID:   client.ID,
+			Name: client.ClientID,
+			Type: schema.DeviceSub,
+			Info: map[string]any{
+				"action":             "extclient_static_psk_regenerate",
+				"static_psk_version": client.StaticPSKVersion,
+			},
+		},
+		NetworkID: schema.NetworkID(client.Network),
+		Origin:    schema.Dashboard,
+	})
+	logic.RedactExtClientSecrets(&client)
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(client)
+
+	ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
+	// wg set with a new PSK leaves the live session in place until rekey.
+	// Remove the ingress peer first, then add it back with the new PSK.
+	deleted := client
+	go func(ctx context.Context, del models.ExtClient) {
+		if err := mq.PublishDeletedClientPeerUpdate(ctx, &del); err != nil {
+			slog.Error("error deleting extclient peer after static psk regenerate", "client_id", del.ClientID, "error", err.Error())
+		}
+		publishExtClientCreatePeerUpdate(ctx)
+	}(ctx, deleted)
 }
 
 // createExtClientsInBulk saves each client. Failures are recorded and skipped.
@@ -1396,6 +1527,17 @@ func updateExtClient(w http.ResponseWriter, r *http.Request) {
 		replacePeers = true
 	}
 	newclient := logic.UpdateExtClient(&oldExtClient, &update)
+	newclient.StaticPSKEnc = oldExtClient.StaticPSKEnc
+	newclient.StaticPSKVersion = oldExtClient.StaticPSKVersion
+	newclient.StaticPSKUpdatedAt = oldExtClient.StaticPSKUpdatedAt
+	if err := logic.ApplyStaticPSKLifecycle(r.Context(), &oldExtClient, &newclient, update.EnableStaticPQC); err != nil {
+		errType := logic.BadReq
+		if errors.Is(err, logic.ErrIngressHostPQCDisabled) {
+			errType = logic.Forbidden
+		}
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, errType))
+		return
+	}
 	if err := logic.ApplyExtClientInternetEgressSelection(r.Context(), &newclient, newclient.IngressGatewayID, &update); err != nil {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.BadReq))
 		return
@@ -1493,6 +1635,7 @@ func updateExtClient(w http.ResponseWriter, r *http.Request) {
 	}
 
 	newclient.AllowedIPs = logic.GetExtclientAllowedIPs(r.Context(), newclient)
+	logic.RedactExtClientSecrets(&newclient)
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(newclient)
 
