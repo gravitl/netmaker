@@ -231,6 +231,14 @@ func (a *IPAllocation) ListByNetwork(ctx context.Context) ([]IPAllocation, error
 	return allocations, err
 }
 
+// DeleteByNetwork deletes the allocations of the network.
+func (a *IPAllocation) DeleteByNetwork(ctx context.Context) error {
+	return db.FromContext(ctx).
+		Where("tenant_id = ? AND network_id = ?", a.TenantID, a.NetworkID).
+		Delete(&IPAllocation{}).
+		Error
+}
+
 func (a *IPAllocation) DeleteAll(ctx context.Context) error {
 	if tenantID := scope.ID(ctx); tenantID != "" {
 		return db.FromContext(ctx).Where(fmt.Sprintf("%s.tenant_id = ?", ipAllocationsTable), tenantID).Delete(&IPAllocation{}).Error

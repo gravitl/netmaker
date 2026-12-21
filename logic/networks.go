@@ -58,10 +58,15 @@ func DeleteNetwork(ctx context.Context, network string, force bool, done chan st
 		_ = (&schema.TagMember{NetworkID: _network.ID}).DeleteByNetwork(ctx)
 	}(scope.WithContext(db.WithContext(context.Background()), scope.Level(ctx), scope.ID(ctx)))
 
-	nodeCount, err := GetNetworkNonServerNodeCount(ctx, network)
-	if nodeCount == 0 || errors.Is(err, gorm.ErrRecordNotFound) {
+	if nodeCount == 0 {
 		// delete server nodes first then db records
-		return _network.Delete(ctx)
+		err = _network.Delete(ctx)
+		if err != nil {
+			return err
+		}
+		deleteNetworkIPs(ctx, _network)
+		close(done)
+		return nil
 	}
 
 	// Remove All Nodes
@@ -91,11 +96,23 @@ func DeleteNetwork(ctx context.Context, network string, force bool, done chan st
 			slog.Error("failed to delete network", "network", network, "error", err)
 			return
 		}
+		deleteNetworkIPs(ctx, _network)
 		done <- struct{}{}
 		close(done)
 	}(scope.WithContext(db.WithContext(context.Background()), scope.Level(ctx), scope.ID(ctx)))
 
 	return nil
+}
+
+func deleteNetworkIPs(ctx context.Context, network *schema.Network) {
+	err := (&schema.IPAllocation{TenantID: network.TenantID, NetworkID: network.ID}).DeleteByNetwork(ctx)
+	if err != nil {
+		slog.Error("failed to delete ip allocations of deleted network", "network", network.Name, "error", err)
+	}
+	err = (&schema.IPPool{TenantID: network.TenantID, NetworkID: network.ID}).DeleteByNetwork(ctx)
+	if err != nil {
+		slog.Error("failed to delete ip pools of deleted network", "network", network.Name, "error", err)
+	}
 }
 
 // AssignVirtualNATDefaults determines safe defaults based on VPN CIDR
