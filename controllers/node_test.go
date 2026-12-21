@@ -59,7 +59,10 @@ func deleteAllNodes() {
 func createTestNode() *models.Node {
 	createNodeHosts()
 	n := createNodeWithParams("skynet", "")
-	_ = logic.AssociateNodeToHost(n, &linuxHost)
+	n.HostID = linuxHost.ID
+	_ = logic.ConvertModelsNodeToSchemaNode(n).Create(db.WithContext(context.TODO()))
+	linuxHost.Nodes = []string{n.ID.String()}
+	_ = linuxHost.Upsert(db.WithContext(context.TODO()))
 	return n
 }
 
