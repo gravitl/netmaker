@@ -1372,8 +1372,8 @@ func biOverlayFwRules(a, b models.Node) (rules []models.FwRule) {
 	a6, b6 := overlayFwAddr6(a), overlayFwAddr6(b)
 	if a6.IP != nil && b6.IP != nil {
 		rules = append(rules,
-			models.FwRule{SrcIP: a6, DstIP: b6, Allow: true},
-			models.FwRule{SrcIP: b6, DstIP: a6, Allow: true},
+			models.FwRule{SrcIP: a6, DstIP: b6, AllowedProtocol: models.ALL, Allow: true},
+			models.FwRule{SrcIP: b6, DstIP: a6, AllowedProtocol: models.ALL, Allow: true},
 		)
 	}
 	return
@@ -1391,9 +1391,9 @@ func extraAllowedIPFwRules(client, peer models.Node) (rules []models.FwRule) {
 			continue
 		}
 		if ipNet.IP.To4() != nil && peer4.IP != nil {
-			rules = append(rules, models.FwRule{SrcIP: peer4, DstIP: *ipNet, Allow: true})
+			rules = append(rules, models.FwRule{SrcIP: peer4, DstIP: *ipNet, AllowedProtocol: models.ALL, Allow: true})
 		} else if ipNet.IP.To4() == nil && peer6.IP != nil {
-			rules = append(rules, models.FwRule{SrcIP: peer6, DstIP: *ipNet, Allow: true})
+			rules = append(rules, models.FwRule{SrcIP: peer6, DstIP: *ipNet, AllowedProtocol: models.ALL, Allow: true})
 		}
 	}
 	return
