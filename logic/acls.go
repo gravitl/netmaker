@@ -1359,15 +1359,15 @@ func biOverlayFwRules(a, b models.Node) (rules []models.FwRule) {
 	a4, b4 := overlayFwAddr4(a), overlayFwAddr4(b)
 	if a4.IP != nil && b4.IP != nil {
 		rules = append(rules,
-			models.FwRule{SrcIP: a4, DstIP: b4, AllowedProtocol: models.ALL, Allow: true},
-			models.FwRule{SrcIP: b4, DstIP: a4, AllowedProtocol: models.ALL, Allow: true},
+			models.FwRule{SrcIP: a4, DstIP: b4, AllowedProtocol: schema.ALL, Allow: true},
+			models.FwRule{SrcIP: b4, DstIP: a4, AllowedProtocol: schema.ALL, Allow: true},
 		)
 	}
 	a6, b6 := overlayFwAddr6(a), overlayFwAddr6(b)
 	if a6.IP != nil && b6.IP != nil {
 		rules = append(rules,
-			models.FwRule{SrcIP: a6, DstIP: b6, AllowedProtocol: models.ALL, Allow: true},
-			models.FwRule{SrcIP: b6, DstIP: a6, AllowedProtocol: models.ALL, Allow: true},
+			models.FwRule{SrcIP: a6, DstIP: b6, AllowedProtocol: schema.ALL, Allow: true},
+			models.FwRule{SrcIP: b6, DstIP: a6, AllowedProtocol: schema.ALL, Allow: true},
 		)
 	}
 	return
@@ -1430,9 +1430,9 @@ func extraAllowedIPFwRules(client, peer models.Node) (rules []models.FwRule) {
 			continue
 		}
 		if ipNet.IP.To4() != nil && peer4.IP != nil {
-			rules = append(rules, models.FwRule{SrcIP: peer4, DstIP: *ipNet, AllowedProtocol: models.ALL, Allow: true})
+			rules = append(rules, models.FwRule{SrcIP: peer4, DstIP: *ipNet, AllowedProtocol: schema.ALL, Allow: true})
 		} else if ipNet.IP.To4() == nil && peer6.IP != nil {
-			rules = append(rules, models.FwRule{SrcIP: peer6, DstIP: *ipNet, AllowedProtocol: models.ALL, Allow: true})
+			rules = append(rules, models.FwRule{SrcIP: peer6, DstIP: *ipNet, AllowedProtocol: schema.ALL, Allow: true})
 		}
 	}
 	return
@@ -1557,7 +1557,7 @@ func getFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 							Mask: net.CIDRMask(32, 32),
 						},
 						DstIP:           *ipNet,
-						AllowedProtocol: models.ALL,
+						AllowedProtocol: schema.ALL,
 						Allow:           true,
 					})
 				} else if peer.Address6.IP != nil {
@@ -1567,7 +1567,7 @@ func getFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 							Mask: net.CIDRMask(128, 128),
 						},
 						DstIP:           *ipNet,
-						AllowedProtocol: models.ALL,
+						AllowedProtocol: schema.ALL,
 						Allow:           true,
 					})
 				}
@@ -1588,7 +1588,7 @@ func getFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 							Mask: net.CIDRMask(32, 32),
 						},
 						DstIP:           *ipNet,
-						AllowedProtocol: models.ALL,
+						AllowedProtocol: schema.ALL,
 						Allow:           true,
 					})
 				} else if node.Address6.IP != nil {
@@ -1598,7 +1598,7 @@ func getFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 							Mask: net.CIDRMask(128, 128),
 						},
 						DstIP:           *ipNet,
-						AllowedProtocol: models.ALL,
+						AllowedProtocol: schema.ALL,
 						Allow:           true,
 					})
 				}
