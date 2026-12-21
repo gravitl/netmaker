@@ -1108,6 +1108,7 @@ func regenerateExtClientStaticPSK(w http.ResponseWriter, r *http.Request) {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
 		return
 	}
+	logic.InvalidateHostPeerCaches(r.Context())
 	logic.LogEvent(r.Context(), &models.Event{
 		Action: schema.RefreshKey,
 		Source: models.Subject{
@@ -1133,7 +1134,15 @@ func regenerateExtClientStaticPSK(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(client)
 
 	ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
-	go publishExtClientCreatePeerUpdate(ctx)
+	// wg set with a new PSK leaves the live session in place until rekey.
+	// Remove the ingress peer first, then add it back with the new PSK.
+	deleted := client
+	go func(ctx context.Context, del models.ExtClient) {
+		if err := mq.PublishDeletedClientPeerUpdate(ctx, &del); err != nil {
+			slog.Error("error deleting extclient peer after static psk regenerate", "client_id", del.ClientID, "error", err.Error())
+		}
+		publishExtClientCreatePeerUpdate(ctx)
+	}(ctx, deleted)
 }
 
 // createExtClientsInBulk saves each client. Failures are recorded and skipped.

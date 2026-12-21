@@ -32,6 +32,7 @@ List/get APIs redact `PrivateKey` and never expose sealed or plaintext PSK mater
 - Conf/QR: when enabled, `[Peer]` includes `PresharedKey = <base64>` (same material the gateway installs)
 - Ingress `GetExtPeers`: `PeerConfig.PresharedKey` is the real key when STATIC is on, otherwise a zero key so the gateway clears a previously installed STATIC PSK
 - Ingress reassignment or client public-key change rotates to a new PSK and peer-updates both gateways as needed
+- Regenerating a STATIC PSK peer-updates the ingress gateway in two steps: first the ExtClient peer is removed so the live WireGuard session is dropped, then a normal peer update adds it back with the new PSK
 
 ## Netclient / DYNAMIC interaction
 
