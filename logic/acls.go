@@ -999,6 +999,10 @@ func GetFwRulesOnIngressGateway(ctx context.Context, node models.Node) (rules []
 		allRsrcsClients[nodeI.StaticNode.ClientID] = struct{}{}
 		rules = appendExtClientBlanketFwRules(rules, node, nodeI)
 	}
+	// Blanket rules only cover the mesh range. ExtraAllowedIPs sit outside it,
+	// and pairwise emission is skipped for these clients, so attach each
+	// reachable extclient's egress ranges the same way device policies do.
+	rules = appendAllRsrcsClientExtraAllowedIPFwRules(rules, nodes, allRsrcsClients)
 	rules = appendStaticPeerFwRules(node, nodes, prepared, allRsrcsClients, rules)
 
 	// For each extclient attached to this gateway, emit explicit allow rules to every
@@ -1379,6 +1383,51 @@ func biOverlayFwRules(a, b models.Node) (rules []models.FwRule) {
 	return
 }
 
+// appendAllRsrcsClientExtraAllowedIPFwRules grants ExtraAllowedIPs whenever a
+// config file is allowed to all resources. Overlay access is not enough: those
+// CIDRs are outside the mesh range, and skipClients keeps pairwise rules from
+// emitting them.
+func appendAllRsrcsClientExtraAllowedIPFwRules(rules []models.FwRule, nodes []models.Node, allRsrcsClients map[string]struct{}) []models.FwRule {
+	if len(allRsrcsClients) == 0 {
+		return rules
+	}
+	var clients, sources []models.Node
+	for i := range nodes {
+		n := nodes[i]
+		if n.IsStatic {
+			if n.IsUserNode || !n.StaticNode.Enabled {
+				continue
+			}
+			client := models.ConvertToStaticNode(n.StaticNode)
+			clients = append(clients, client)
+			sources = append(sources, client)
+			continue
+		}
+		if IsUserOwnedDevice(&n) {
+			continue
+		}
+		sources = append(sources, n)
+	}
+	for _, client := range clients {
+		if _, ok := allRsrcsClients[client.StaticNode.ClientID]; !ok {
+			continue
+		}
+		for _, src := range sources {
+			if src.IsStatic && src.StaticNode.ClientID == client.StaticNode.ClientID {
+				continue
+			}
+			rules = append(rules, extraAllowedIPFwRules(client, src)...)
+		}
+		for _, peer := range clients {
+			if peer.StaticNode.ClientID == client.StaticNode.ClientID {
+				continue
+			}
+			rules = append(rules, extraAllowedIPFwRules(peer, client)...)
+		}
+	}
+	return rules
+}
+
 // extraAllowedIPFwRules allows peer overlay addresses to reach CIDRs behind client.
 func extraAllowedIPFwRules(client, peer models.Node) (rules []models.FwRule) {
 	if len(client.StaticNode.ExtraAllowedIPs) == 0 {
@@ -1517,8 +1566,9 @@ func getFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 							IP:   peer.Address.IP,
 							Mask: net.CIDRMask(32, 32),
 						},
-						DstIP: *ipNet,
-						Allow: true,
+						DstIP:           *ipNet,
+						AllowedProtocol: models.ALL,
+						Allow:           true,
 					})
 				} else if peer.Address6.IP != nil {
 					rules = append(rules, models.FwRule{
@@ -1526,8 +1576,9 @@ func getFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 							IP:   peer.Address6.IP,
 							Mask: net.CIDRMask(128, 128),
 						},
-						DstIP: *ipNet,
-						Allow: true,
+						DstIP:           *ipNet,
+						AllowedProtocol: models.ALL,
+						Allow:           true,
 					})
 				}
 
@@ -1546,8 +1597,9 @@ func getFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 							IP:   node.Address.IP,
 							Mask: net.CIDRMask(32, 32),
 						},
-						DstIP: *ipNet,
-						Allow: true,
+						DstIP:           *ipNet,
+						AllowedProtocol: models.ALL,
+						Allow:           true,
 					})
 				} else if node.Address6.IP != nil {
 					rules = append(rules, models.FwRule{
@@ -1555,8 +1607,9 @@ func getFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 							IP:   node.Address6.IP,
 							Mask: net.CIDRMask(128, 128),
 						},
-						DstIP: *ipNet,
-						Allow: true,
+						DstIP:           *ipNet,
+						AllowedProtocol: models.ALL,
+						Allow:           true,
 					})
 				}
 

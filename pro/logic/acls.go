@@ -93,8 +93,10 @@ func GetFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 							IP:   peer.Address.IP,
 							Mask: net.CIDRMask(32, 32),
 						},
-						DstIP: *ipNet,
-						Allow: true,
+						DstIP:           *ipNet,
+						AllowedProtocol: policy.Proto,
+						AllowedPorts:    policy.Port,
+						Allow:           true,
 					})
 				} else if peer.Address6.IP != nil {
 					rules = append(rules, models.FwRule{
@@ -102,8 +104,10 @@ func GetFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 							IP:   peer.Address6.IP,
 							Mask: net.CIDRMask(128, 128),
 						},
-						DstIP: *ipNet,
-						Allow: true,
+						DstIP:           *ipNet,
+						AllowedProtocol: policy.Proto,
+						AllowedPorts:    policy.Port,
+						Allow:           true,
 					})
 				}
 
@@ -122,8 +126,10 @@ func GetFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 							IP:   node.Address.IP,
 							Mask: net.CIDRMask(32, 32),
 						},
-						DstIP: *ipNet,
-						Allow: true,
+						DstIP:           *ipNet,
+						AllowedProtocol: policy.Proto,
+						AllowedPorts:    policy.Port,
+						Allow:           true,
 					})
 				} else if node.Address6.IP != nil {
 					rules = append(rules, models.FwRule{
@@ -131,8 +137,10 @@ func GetFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 							IP:   node.Address6.IP,
 							Mask: net.CIDRMask(128, 128),
 						},
-						DstIP: *ipNet,
-						Allow: true,
+						DstIP:           *ipNet,
+						AllowedProtocol: policy.Proto,
+						AllowedPorts:    policy.Port,
+						Allow:           true,
 					})
 				}
 
