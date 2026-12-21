@@ -93,8 +93,10 @@ func GetFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 							IP:   peer.Address.IP,
 							Mask: net.CIDRMask(32, 32),
 						},
-						DstIP: *ipNet,
-						Allow: true,
+						DstIP:           *ipNet,
+						AllowedProtocol: policy.Proto,
+						AllowedPorts:    policy.Port,
+						Allow:           true,
 					})
 				} else if peer.Address6.IP != nil {
 					rules = append(rules, models.FwRule{
@@ -102,8 +104,10 @@ func GetFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 							IP:   peer.Address6.IP,
 							Mask: net.CIDRMask(128, 128),
 						},
-						DstIP: *ipNet,
-						Allow: true,
+						DstIP:           *ipNet,
+						AllowedProtocol: policy.Proto,
+						AllowedPorts:    policy.Port,
+						Allow:           true,
 					})
 				}
 
@@ -122,8 +126,10 @@ func GetFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 							IP:   node.Address.IP,
 							Mask: net.CIDRMask(32, 32),
 						},
-						DstIP: *ipNet,
-						Allow: true,
+						DstIP:           *ipNet,
+						AllowedProtocol: policy.Proto,
+						AllowedPorts:    policy.Port,
+						Allow:           true,
 					})
 				} else if node.Address6.IP != nil {
 					rules = append(rules, models.FwRule{
@@ -131,8 +137,10 @@ func GetFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 							IP:   node.Address6.IP,
 							Mask: net.CIDRMask(128, 128),
 						},
-						DstIP: *ipNet,
-						Allow: true,
+						DstIP:           *ipNet,
+						AllowedProtocol: policy.Proto,
+						AllowedPorts:    policy.Port,
+						Allow:           true,
 					})
 				}
 
@@ -720,29 +728,7 @@ func AddTagMapWithStaticNodes(ctx context.Context, netID schema.NetworkID,
 		if extclient.RemoteAccessClientID != "" {
 			continue
 		}
-		tagNodesMap[models.TagID(extclient.ClientID)] = []models.Node{
-			{
-				IsStatic:   true,
-				StaticNode: extclient,
-			},
-		}
-		if extclient.Tags == nil {
-			continue
-		}
-
-		if extclient.Mutex != nil {
-			extclient.Mutex.Lock()
-		}
-		for tagID := range extclient.Tags {
-			if tagID == models.TagID(extclient.ClientID) {
-				continue
-			}
-			tagNodesMap[tagID] = append(tagNodesMap[tagID], models.ConvertToStaticNode(extclient))
-			tagNodesMap["*"] = append(tagNodesMap["*"], models.ConvertToStaticNode(extclient))
-		}
-		if extclient.Mutex != nil {
-			extclient.Mutex.Unlock()
-		}
+		logic.IndexNonRACExtClientInTagMap(tagNodesMap, extclient)
 	}
 	return tagNodesMap
 }

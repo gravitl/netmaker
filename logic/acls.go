@@ -937,6 +937,12 @@ func GetFwRulesOnIngressGateway(ctx context.Context, node models.Node) (rules []
 	forwarded := nodesForwardedByGateway(ctx, node, meshNodes)
 	relayedEgresses := egressesHostedOnNodes(forwarded, node.Network)
 	if defaultDevicePolicy.Enabled {
+		// AllowAll is only set when All Resources and All Users are both open.
+		// With All Users off the ingress chain is DROP, so admin-managed config
+		// files still need explicit resource-policy rules. User devices stay on
+		// GetFwRulesForUserDevicesOnGw; do not grant them via the mesh range.
+		rules = append(rules, getAllResourcesExtClientFwRulesOnGw(nodes)...)
+		rules = append(rules, getExtClientEgressFwRulesOnIngressGw(ctx, node)...)
 		for _, relayedNode := range forwarded {
 			// A relayed/auto-relayed user device is not granted the mesh range by
 			// the default device policy; GetFwRulesForUserDevicesOnGw emits its
@@ -993,6 +999,10 @@ func GetFwRulesOnIngressGateway(ctx context.Context, node models.Node) (rules []
 		allRsrcsClients[nodeI.StaticNode.ClientID] = struct{}{}
 		rules = appendExtClientBlanketFwRules(rules, node, nodeI)
 	}
+	// Blanket rules only cover the mesh range. ExtraAllowedIPs sit outside it,
+	// and pairwise emission is skipped for these clients, so attach each
+	// reachable extclient's egress ranges the same way device policies do.
+	rules = appendAllRsrcsClientExtraAllowedIPFwRules(rules, nodes, allRsrcsClients)
 	rules = appendStaticPeerFwRules(node, nodes, prepared, allRsrcsClients, rules)
 
 	// For each extclient attached to this gateway, emit explicit allow rules to every
@@ -1297,6 +1307,174 @@ func staticSide(a, b models.Node) (staticNode, peer models.Node, ok bool) {
 	return b, a, true
 }
 
+// getAllResourcesExtClientFwRulesOnGw grants enabled admin-managed config files
+// the same mesh access All Resources gives other resources. Sources and
+// destinations are enumerated overlays (plus ExtraAllowedIPs), never the mesh
+// NetworkRange, so host-backed user devices stay on user policies.
+func getAllResourcesExtClientFwRulesOnGw(nodes []models.Node) (rules []models.FwRule) {
+	var clients, resources []models.Node
+	for i := range nodes {
+		n := nodes[i]
+		if n.IsStatic {
+			if n.IsUserNode || !n.StaticNode.Enabled {
+				continue
+			}
+			clients = append(clients, models.ConvertToStaticNode(n.StaticNode))
+			continue
+		}
+		if IsUserOwnedDevice(&n) {
+			continue
+		}
+		resources = append(resources, n)
+	}
+	if len(clients) == 0 {
+		return
+	}
+	for i := range clients {
+		client := clients[i]
+		for j := range resources {
+			rules = append(rules, biOverlayFwRules(client, resources[j])...)
+			rules = append(rules, extraAllowedIPFwRules(client, resources[j])...)
+		}
+		for j := i + 1; j < len(clients); j++ {
+			rules = append(rules, biOverlayFwRules(client, clients[j])...)
+			rules = append(rules, extraAllowedIPFwRules(client, clients[j])...)
+			rules = append(rules, extraAllowedIPFwRules(clients[j], client)...)
+		}
+	}
+	return
+}
+
+func overlayFwAddr4(n models.Node) net.IPNet {
+	if n.IsStatic && n.StaticNode.Address != "" {
+		return n.StaticNode.AddressIPNet4()
+	}
+	if n.Address.IP != nil {
+		return n.AddressIPNet4()
+	}
+	return net.IPNet{}
+}
+
+func overlayFwAddr6(n models.Node) net.IPNet {
+	if n.IsStatic && n.StaticNode.Address6 != "" {
+		return n.StaticNode.AddressIPNet6()
+	}
+	if n.Address6.IP != nil {
+		return n.AddressIPNet6()
+	}
+	return net.IPNet{}
+}
+
+func biOverlayFwRules(a, b models.Node) (rules []models.FwRule) {
+	a4, b4 := overlayFwAddr4(a), overlayFwAddr4(b)
+	if a4.IP != nil && b4.IP != nil {
+		rules = append(rules,
+			models.FwRule{SrcIP: a4, DstIP: b4, AllowedProtocol: models.ALL, Allow: true},
+			models.FwRule{SrcIP: b4, DstIP: a4, AllowedProtocol: models.ALL, Allow: true},
+		)
+	}
+	a6, b6 := overlayFwAddr6(a), overlayFwAddr6(b)
+	if a6.IP != nil && b6.IP != nil {
+		rules = append(rules,
+			models.FwRule{SrcIP: a6, DstIP: b6, AllowedProtocol: models.ALL, Allow: true},
+			models.FwRule{SrcIP: b6, DstIP: a6, AllowedProtocol: models.ALL, Allow: true},
+		)
+	}
+	return
+}
+
+// appendAllRsrcsClientExtraAllowedIPFwRules grants ExtraAllowedIPs whenever a
+// config file is allowed to all resources. Overlay access is not enough: those
+// CIDRs are outside the mesh range, and skipClients keeps pairwise rules from
+// emitting them.
+func appendAllRsrcsClientExtraAllowedIPFwRules(rules []models.FwRule, nodes []models.Node, allRsrcsClients map[string]struct{}) []models.FwRule {
+	if len(allRsrcsClients) == 0 {
+		return rules
+	}
+	var clients, sources []models.Node
+	for i := range nodes {
+		n := nodes[i]
+		if n.IsStatic {
+			if n.IsUserNode || !n.StaticNode.Enabled {
+				continue
+			}
+			client := models.ConvertToStaticNode(n.StaticNode)
+			clients = append(clients, client)
+			sources = append(sources, client)
+			continue
+		}
+		if IsUserOwnedDevice(&n) {
+			continue
+		}
+		sources = append(sources, n)
+	}
+	for _, client := range clients {
+		if _, ok := allRsrcsClients[client.StaticNode.ClientID]; !ok {
+			continue
+		}
+		for _, src := range sources {
+			if src.IsStatic && src.StaticNode.ClientID == client.StaticNode.ClientID {
+				continue
+			}
+			rules = append(rules, extraAllowedIPFwRules(client, src)...)
+		}
+		for _, peer := range clients {
+			if peer.StaticNode.ClientID == client.StaticNode.ClientID {
+				continue
+			}
+			rules = append(rules, extraAllowedIPFwRules(peer, client)...)
+		}
+	}
+	return rules
+}
+
+// extraAllowedIPFwRules allows peer overlay addresses to reach CIDRs behind client.
+func extraAllowedIPFwRules(client, peer models.Node) (rules []models.FwRule) {
+	if len(client.StaticNode.ExtraAllowedIPs) == 0 {
+		return
+	}
+	peer4, peer6 := overlayFwAddr4(peer), overlayFwAddr6(peer)
+	for _, additionalAllowedIPNet := range client.StaticNode.ExtraAllowedIPs {
+		_, ipNet, err := net.ParseCIDR(additionalAllowedIPNet)
+		if err != nil {
+			continue
+		}
+		if ipNet.IP.To4() != nil && peer4.IP != nil {
+			rules = append(rules, models.FwRule{SrcIP: peer4, DstIP: *ipNet, AllowedProtocol: models.ALL, Allow: true})
+		} else if ipNet.IP.To4() == nil && peer6.IP != nil {
+			rules = append(rules, models.FwRule{SrcIP: peer6, DstIP: *ipNet, AllowedProtocol: models.ALL, Allow: true})
+		}
+	}
+	return
+}
+
+// IndexNonRACExtClientInTagMap adds an admin-managed config file to the resource
+// tag map. All Resources ("*") includes the client even when it has no tags.
+// RAC clients stay out; user policies cover those.
+func IndexNonRACExtClientInTagMap(tagNodesMap map[models.TagID][]models.Node, extclient models.ExtClient) {
+	if tagNodesMap == nil || extclient.RemoteAccessClientID != "" {
+		return
+	}
+	static := models.ConvertToStaticNode(extclient)
+	tagNodesMap[models.TagID(extclient.ClientID)] = []models.Node{
+		{
+			IsStatic:   true,
+			StaticNode: extclient,
+		},
+	}
+	tagNodesMap["*"] = append(tagNodesMap["*"], static)
+	if extclient.Mutex != nil {
+		extclient.Mutex.Lock()
+		defer extclient.Mutex.Unlock()
+	}
+	for tagID := range extclient.Tags {
+		if tagID == models.TagID(extclient.ClientID) {
+			continue
+		}
+		tagNodesMap[tagID] = append(tagNodesMap[tagID], models.ConvertToStaticNode(extclient))
+	}
+}
+
 func appendExtClientBlanketFwRules(rules []models.FwRule, gw, nodeI models.Node) []models.FwRule {
 	if nodeI.Address.IP != nil && gw.NetworkRange.IP != nil {
 		client := net.IPNet{IP: nodeI.Address.IP, Mask: net.CIDRMask(32, 32)}
@@ -1388,8 +1566,9 @@ func getFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 							IP:   peer.Address.IP,
 							Mask: net.CIDRMask(32, 32),
 						},
-						DstIP: *ipNet,
-						Allow: true,
+						DstIP:           *ipNet,
+						AllowedProtocol: models.ALL,
+						Allow:           true,
 					})
 				} else if peer.Address6.IP != nil {
 					rules = append(rules, models.FwRule{
@@ -1397,8 +1576,9 @@ func getFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 							IP:   peer.Address6.IP,
 							Mask: net.CIDRMask(128, 128),
 						},
-						DstIP: *ipNet,
-						Allow: true,
+						DstIP:           *ipNet,
+						AllowedProtocol: models.ALL,
+						Allow:           true,
 					})
 				}
 
@@ -1417,8 +1597,9 @@ func getFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 							IP:   node.Address.IP,
 							Mask: net.CIDRMask(32, 32),
 						},
-						DstIP: *ipNet,
-						Allow: true,
+						DstIP:           *ipNet,
+						AllowedProtocol: models.ALL,
+						Allow:           true,
 					})
 				} else if node.Address6.IP != nil {
 					rules = append(rules, models.FwRule{
@@ -1426,8 +1607,9 @@ func getFwRulesForNodeAndPeerOnGw(node, peer models.Node, allowedPolicies []mode
 							IP:   node.Address6.IP,
 							Mask: net.CIDRMask(128, 128),
 						},
-						DstIP: *ipNet,
-						Allow: true,
+						DstIP:           *ipNet,
+						AllowedProtocol: models.ALL,
+						Allow:           true,
 					})
 				}
 
@@ -4803,14 +4985,7 @@ func addTagMapWithStaticNodes(ctx context.Context, netID schema.NetworkID,
 		if extclient.RemoteAccessClientID != "" {
 			continue
 		}
-		tagNodesMap[models.TagID(extclient.ClientID)] = []models.Node{
-			{
-				IsStatic:   true,
-				StaticNode: extclient,
-			},
-		}
-		tagNodesMap["*"] = append(tagNodesMap["*"], models.ConvertToStaticNode(extclient))
-
+		IndexNonRACExtClientInTagMap(tagNodesMap, extclient)
 	}
 	return tagNodesMap
 }
