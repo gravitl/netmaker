@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net"
 	"sort"
@@ -66,7 +67,9 @@ func DeleteNetwork(ctx context.Context, network string, force bool, done chan st
 	// Remove All Nodes
 	go func(ctx context.Context) {
 		nodes, err := GetNetworkNodes(ctx, network)
-		if err == nil {
+		if err != nil {
+			slog.Error("failed to get nodes of network being deleted", "network", network, "error", err)
+		} else {
 			for _, node := range nodes {
 				node := node
 				host := &schema.Host{ID: node.HostID}
@@ -77,12 +80,15 @@ func DeleteNetwork(ctx context.Context, network string, force bool, done chan st
 					// delete ext clients belonging to gateway
 					DeleteGatewayExtClients(ctx, node.ID.String())
 				}
-				DisassociateNodeFromHost(ctx, &node, host)
+				if err := DisassociateNodeFromHost(ctx, &node, host); err != nil {
+					slog.Error("failed to remove node of network being deleted", "network", network, "node", node.ID, "error", err)
+				}
 			}
 		}
 		// delete server nodes first then db records
 		err = _network.Delete(ctx)
 		if err != nil {
+			slog.Error("failed to delete network", "network", network, "error", err)
 			return
 		}
 		done <- struct{}{}
