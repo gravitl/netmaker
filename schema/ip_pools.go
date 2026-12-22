@@ -99,6 +99,14 @@ func (p *IPPool) UpdateCursor(ctx context.Context) error {
 		Error
 }
 
+// DeleteByNetwork deletes the pools of the network.
+func (p *IPPool) DeleteByNetwork(ctx context.Context) error {
+	return db.FromContext(ctx).
+		Where("tenant_id = ? AND network_id = ?", p.TenantID, p.NetworkID).
+		Delete(&IPPool{}).
+		Error
+}
+
 func (p *IPPool) DeleteAll(ctx context.Context) error {
 	if tenantID := scope.ID(ctx); tenantID != "" {
 		return db.FromContext(ctx).Where(fmt.Sprintf("%s.tenant_id = ?", ipPoolsTable), tenantID).Delete(&IPPool{}).Error

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,6 +29,70 @@ import (
 	"golang.org/x/exp/slog"
 	"gorm.io/gorm"
 )
+
+const (
+	pqcSignalRateLimitMax = 60
+	pqcSignalRateMapMax   = 4096
+	pqcSignalPayloadMax   = 16 << 10
+)
+
+var (
+	pqcSignalRateMu sync.Mutex
+	pqcSignalRates  = map[string][]time.Time{}
+)
+
+// allowPQCSignal enforces a simple in-memory per from→to host rate limit
+// for PQC signals (max 60 per minute).
+func allowPQCSignal(fromHostID, toHostID string) bool {
+	key := fromHostID + "->" + toHostID
+	now := time.Now()
+	windowStart := now.Add(-time.Minute)
+
+	pqcSignalRateMu.Lock()
+	defer pqcSignalRateMu.Unlock()
+
+	evictExpiredPQCSignalRatesLocked(windowStart)
+
+	times := pqcSignalRates[key]
+	filtered := make([]time.Time, 0, len(times))
+	for _, t := range times {
+		if t.After(windowStart) {
+			filtered = append(filtered, t)
+		}
+	}
+	if len(filtered) == 0 {
+		delete(pqcSignalRates, key)
+	} else {
+		pqcSignalRates[key] = filtered
+	}
+	if len(filtered) >= pqcSignalRateLimitMax {
+		return false
+	}
+	pqcSignalRates[key] = append(filtered, now)
+	if len(pqcSignalRates) > pqcSignalRateMapMax {
+		evictExpiredPQCSignalRatesLocked(windowStart)
+	}
+	return true
+}
+
+// evictExpiredPQCSignalRatesLocked drops keys whose newest timestamp is outside
+// the one-minute window. Caller must hold pqcSignalRateMu.
+func evictExpiredPQCSignalRatesLocked(windowStart time.Time) {
+	for k, times := range pqcSignalRates {
+		if len(times) == 0 || !times[len(times)-1].After(windowStart) {
+			delete(pqcSignalRates, k)
+		}
+	}
+}
+
+func isPQCSignalAction(action models.SignalAction) bool {
+	switch action {
+	case models.PQCInvalidate, models.PQCExchange:
+		return true
+	default:
+		return false
+	}
+}
 
 func hostHandlers(r *mux.Router) {
 	r.HandleFunc("/api/hosts", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(getHosts)))).
@@ -710,6 +775,20 @@ func hostUpdateFallback(w http.ResponseWriter, r *http.Request) {
 		if _, errResp := bindSignalToHost(r, currentHost, &hostUpdate.Signal); errResp != nil {
 			logic.ReturnErrorResponse(w, r, *errResp)
 			return
+		}
+		if isPQCSignalAction(hostUpdate.Signal.Action) {
+			if hostUpdate.Signal.Payload == "" {
+				logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal payload is required"), logic.BadReq))
+				return
+			}
+			if len(hostUpdate.Signal.Payload) > pqcSignalPayloadMax {
+				logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal payload is too large"), logic.BadReq))
+				return
+			}
+			if !allowPQCSignal(currentHost.ID.String(), hostUpdate.Signal.ToHostID) {
+				logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal rate limit exceeded"), logic.BadReq))
+				return
+			}
 		}
 	}
 	switch hostUpdate.Action {
@@ -1561,6 +1640,16 @@ func signalPeer(w http.ResponseWriter, r *http.Request) {
 		logic.ReturnErrorResponse(w, r, *errResp)
 		return
 	}
+	if isPQCSignalAction(signal.Action) {
+		if signal.Payload == "" {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal payload is required"), logic.BadReq))
+			return
+		}
+		if len(signal.Payload) > pqcSignalPayloadMax {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal payload is too large"), logic.BadReq))
+			return
+		}
+	}
 	toNode, err := logic.GetNodeByID(signal.ToNodeID)
 	if err != nil || toNode.Network != fromNode.Network || toNode.HostID.String() != signal.ToHostID {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("peer node is not reachable from the signalling node"), logic.Forbidden))
@@ -1597,6 +1686,12 @@ func signalPeer(w http.ResponseWriter, r *http.Request) {
 			logic.FormatError(errors.New("failed to signal, peer not found"), "badrequest"),
 		)
 		return
+	}
+	if isPQCSignalAction(signal.Action) {
+		if !allowPQCSignal(currentHost.ID.String(), peerHost.ID.String()) {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal rate limit exceeded"), logic.BadReq))
+			return
+		}
 	}
 	err = mq.HostUpdate(&models.HostUpdate{
 		Action: models.SignalHost,

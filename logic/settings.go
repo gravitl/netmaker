@@ -30,6 +30,7 @@ var (
 	ErrInvalidSmtpPort                   = errors.New("invalid smtp port (must be between 1 and 65535)")
 	ErrInvalidCleanUpInterval            = errors.New("invalid clean up interval (must be greater than 0)")
 	ErrInvalidAuditLogsRetentionPeriod   = errors.New("invalid audit logs retention period (must not be negative)")
+	ErrInvalidPqcRotationInterval        = errors.New("invalid pqc rotation interval (must be between 60s and 24h)")
 )
 
 var SettingsMutex = &sync.RWMutex{}
@@ -250,6 +251,13 @@ func ValidateNewSettings(ctx context.Context, req models.ServerSettings) error {
 	if req.AuditLogsRetentionPeriodInDays < 0 {
 		return ErrInvalidAuditLogsRetentionPeriod
 	}
+
+	if req.PqcRotationInterval != "" {
+		d, err := time.ParseDuration(req.PqcRotationInterval)
+		if err != nil || d < 60*time.Second || d > 24*time.Hour {
+			return ErrInvalidPqcRotationInterval
+		}
+	}
 	return nil
 }
 
@@ -308,6 +316,8 @@ func GetDefaultTenantSettings() models.ServerSettings {
 		MetricsPort:                 51821,
 		ManageDNS:                   true,
 		ManageSSH:                   false,
+		EnablePQC:                   false,
+		PqcRotationInterval:         "120s",
 		DefaultDomain:               servercfg.GetDefaultDomain(),
 		Stun:                        true,
 		StunServers:                 "stun1.l.google.com:19302,stun2.l.google.com:19302,stun3.l.google.com:19302,stun4.l.google.com:19302",
@@ -419,6 +429,10 @@ func GetServerInfo(ctx context.Context) models.ServerConfig {
 	cfg.DefaultDomain = serverSettings.DefaultDomain
 	cfg.EndpointDetection = serverSettings.EndpointDetection
 	cfg.PeerConnectionCheckInterval = serverSettings.PeerConnectionCheckInterval
+	cfg.PqcRotationInterval = serverSettings.PqcRotationInterval
+	if cfg.PqcRotationInterval == "" {
+		cfg.PqcRotationInterval = "120s"
+	}
 	key, _ := RetrievePublicTrafficKey()
 	cfg.TrafficKey = key
 	return cfg
@@ -624,6 +638,11 @@ func GetManageDNS(ctx context.Context) bool {
 // GetManageSSH - if managed SSH is enabled or not
 func GetManageSSH(ctx context.Context) bool {
 	return GetServerSettings(ctx).ManageSSH
+}
+
+// GetEnablePQC - if post-quantum WireGuard PSK negotiation is enabled or not
+func GetEnablePQC(ctx context.Context) bool {
+	return GetServerSettings(ctx).EnablePQC
 }
 
 // IsBasicAuthEnabled - checks if basic auth has been configured to be turned off

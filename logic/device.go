@@ -36,6 +36,10 @@ var (
 	CleanupDeviceHostForOwnershipTransfer = DefaultCleanupDeviceHostForOwnershipTransfer
 )
 
+var (
+	ErrHostVerificationFailed = errors.New("error verifying host's identity")
+)
+
 // DefaultCleanupDeviceHostForOwnershipTransfer removes pending joins and network nodes from a host.
 func DefaultCleanupDeviceHostForOwnershipTransfer(ctx context.Context, host *schema.Host) error {
 	if host == nil {
@@ -406,27 +410,11 @@ func JoinDeviceNetwork(ctx context.Context, user *schema.User, host *schema.Host
 // ensureDeviceNodeLinkedToHost verifies a node exists for host+network and that
 // its ID is on host.Nodes (required for GET /api/v1/host Nodes / peer updates).
 func ensureDeviceNodeLinkedToHost(ctx context.Context, host *schema.Host, networkID string) error {
-	nodeSchema, err := getHostNodeOnNetwork(ctx, host, networkID)
-	if err != nil {
+	if _, err := getHostNodeOnNetwork(ctx, host, networkID); err != nil {
 		return fmt.Errorf("host node missing on network: %w", err)
 	}
-	fresh := &schema.Host{ID: host.ID}
-	if err := fresh.Get(ctx); err != nil {
-		return err
-	}
-	if StringSliceContains(fresh.Nodes, nodeSchema.ID) {
-		host.Nodes = fresh.Nodes
-		return nil
-	}
-	modelsNode, err := GetNodeByID(nodeSchema.ID)
-	if err != nil {
-		return err
-	}
-	if err := AssociateNodeToHost(&modelsNode, fresh); err != nil {
-		return err
-	}
-	host.Nodes = fresh.Nodes
-	return nil
+	_, err := SyncHostNodesFromDB(ctx, host)
+	return err
 }
 
 // reconnectUserDeviceNode sets Connected=true on an existing host node after a
@@ -558,7 +546,7 @@ func RegisterDevice(ctx context.Context, user *schema.User, newHost *schema.Host
 
 		err = bcrypt.CompareHashAndPassword([]byte(existing.HostPass), []byte(newHost.HostPass))
 		if err != nil {
-			return empty, fmt.Errorf("error verifying host's identity: %w", err)
+			return empty, ErrHostVerificationFailed
 		}
 
 		if existing.TenantID != "" && existing.TenantID != tenantID {

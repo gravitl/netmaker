@@ -21,6 +21,8 @@ type IDandAddr struct {
 	UserName                string `json:"username"`
 	TcpProxyEndpoint        string `json:"tcp_proxy_endpoint,omitempty"` // wss://host:port/uplink/v1 when peer is a TCP-enabled gateway
 	TcpProxyCertFingerprint string `json:"tcp_proxy_cert_fingerprint,omitempty"`
+	// EnablePQC is true when this peer host has post-quantum PSK negotiation enabled.
+	EnablePQC bool `json:"enable_pqc,omitempty"`
 }
 
 // HostInfoMap - map of host public keys to host networking info
@@ -39,6 +41,8 @@ type HostNetworkInfo struct {
 	TcpProxyListenAddr      string         `json:"tcp_proxy_listen_addr,omitempty"`
 	TcpProxyPublicHostname  string         `json:"tcp_proxy_public_hostname,omitempty"`
 	TcpProxyCertFingerprint string         `json:"tcp_proxy_cert_fingerprint,omitempty"`
+	// EnablePQC is true when this peer host has post-quantum PSK negotiation enabled.
+	EnablePQC bool `json:"enable_pqc,omitempty"`
 }
 
 // PeerMap - peer map for ids and addresses in metrics

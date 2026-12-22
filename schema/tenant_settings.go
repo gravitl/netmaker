@@ -36,6 +36,8 @@ type TenantSettings struct {
 	IPDetectionInterval         int      `json:"ip_detection_interval"`
 	ManageDNS                   bool     `json:"manage_dns"`
 	ManageSSH                   bool     `json:"manage_ssh"`
+	EnablePQC                   bool     `json:"enable_pqc"`
+	PqcRotationInterval         string   `json:"pqc_rotation_interval"`
 	DefaultDomain               string   `json:"default_domain"`
 	Stun                        bool     `json:"stun"`
 	StunServers                 string   `json:"stun_servers"`

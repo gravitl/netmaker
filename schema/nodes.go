@@ -12,6 +12,8 @@ import (
 	dbtypes "github.com/gravitl/netmaker/db/types"
 	"github.com/gravitl/netmaker/scope"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const nodesTable = "nodes_v1"
@@ -81,7 +83,7 @@ func (n *Node) TableName() string {
 }
 
 func (n *Node) Create(ctx context.Context) error {
-	return db.FromContext(ctx).Model(&Node{}).Create(n).Error
+	return db.FromContext(ctx).Model(&Node{}).Omit(clause.Associations).Create(n).Error
 }
 
 func (n *Node) Get(ctx context.Context, options ...dbtypes.Option) error {
@@ -123,11 +125,24 @@ func (n *Node) GetByNetworkAndAddress6(ctx context.Context) error {
 }
 
 func (n *Node) Update(ctx context.Context) error {
-	return db.FromContext(ctx).Model(&Node{}).Where("id = ?", n.ID).Updates(n).Error
+	return db.FromContext(ctx).Model(&Node{}).Where("id = ?", n.ID).Omit(clause.Associations).Updates(n).Error
 }
 
-func (n *Node) Upsert(ctx context.Context) error {
-	return db.FromContext(ctx).Save(n).Error
+// UpdateAll updates every column of an existing node. It returns
+// gorm.ErrRecordNotFound if the node no longer exists instead of recreating it.
+func (n *Node) UpdateAll(ctx context.Context) error {
+	result := db.FromContext(ctx).Model(&Node{}).
+		Where("id = ?", n.ID).
+		Select("*").
+		Omit(clause.Associations).
+		Updates(n)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 func (n *Node) Delete(ctx context.Context) error {

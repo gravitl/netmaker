@@ -151,7 +151,7 @@ func manageTenantZombies(ctx context.Context) {
 	}
 }
 
-// cleanupOrphanedNodes removes nodes whose host_id references a missing host record.
+// cleanupOrphanedNodes removes nodes whose host or network no longer exists.
 func cleanupOrphanedNodes(ctx context.Context) {
 	nodes, err := GetAllNodes(ctx)
 	if err != nil {
@@ -172,8 +172,19 @@ func cleanupOrphanedNodes(ctx context.Context) {
 			logger.Log(0, "orphaned node found (no host record), deleting", node.ID.String())
 			if err := DeleteNode(ctx, &node, true); err != nil {
 				logger.Log(0, "error deleting orphaned node", node.ID.String(), err.Error())
+			}
+			continue
+		}
+		// the network name is only blank if the network record is missing: a node
+		// that fails to convert has no ID either.
+		if node.ID != uuid.Nil && node.Network == "" {
+			logger.Log(0, "orphaned node found (no network record), deleting", node.ID.String())
+			if err := DeleteNode(ctx, &node, true); err != nil {
+				logger.Log(0, "error deleting orphaned node", node.ID.String(), err.Error())
 				continue
 			}
+			// the host still exists, it and its peers have to be told.
+			DeleteNodesCh <- &node
 		}
 	}
 }
