@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/mlkem"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
@@ -179,6 +180,11 @@ func initialize() { // Client Mode Prereq Check
 		err = setMqKeys()
 		if err != nil {
 			logger.Log(0, "error setting mq keys: ", err.Error())
+		}
+
+		err = setMLKEMKey()
+		if err != nil {
+			logger.Log(0, "error setting ML-KEM key: ", err.Error())
 		}
 
 	} else {
@@ -430,4 +436,26 @@ func setMqKeys() error {
 	}
 
 	return mqPublicKey.Set(ctx)
+}
+
+// setMLKEMKey creates the server's ML-KEM key for hybrid traffic keys on first run.
+func setMLKEMKey() error {
+	ctx := db.WithContext(context.TODO())
+	seed := &schema.Internal{
+		Key: schema.InternalKey_MqMLKEMSeed,
+	}
+	err := seed.Get(ctx)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	if seed.Value != "" {
+		return nil
+	}
+
+	key, err := mlkem.GenerateKey768()
+	if err != nil {
+		return err
+	}
+	seed.Value = base64.StdEncoding.EncodeToString(key.Bytes())
+	return seed.Set(ctx)
 }

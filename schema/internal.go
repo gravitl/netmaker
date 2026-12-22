@@ -13,6 +13,7 @@ const (
 	InternalKey_OAuthSecret                     = "oauth_secret"
 	InternalKey_MqPrivateKey                    = "mq_private_key"
 	InternalKey_MqPublicKey                     = "mq_public_key"
+	InternalKey_MqMLKEMSeed                     = "mq_mlkem_seed"
 	InternalKey_LicenseValidationPrivateKey     = "license_validation_private_key"
 	InternalKey_LicenseValidationPublicKey      = "license_validation_public_key"
 	InternalKey_LicenseValidationCachedResponse = "license_validation_cached_response"
