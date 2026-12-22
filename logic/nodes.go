@@ -261,12 +261,14 @@ func FlushNodeCheckins() {
 }
 
 // UpsertNode - updates node in the DB
+// The node must exist: a node that was deleted after the caller read it is not
+// recreated, gorm.ErrRecordNotFound is returned instead.
 func UpsertNode(newNode *models.Node) error {
 	_node := ConvertModelsNodeToSchemaNode(newNode)
 	if _node.ID == "" {
 		return errors.New("error converting models.Node to schema.Node")
 	}
-	return _node.Upsert(db.WithContext(context.TODO()))
+	return _node.UpdateAll(db.WithContext(context.TODO()))
 }
 
 // UpdateNode - takes a node and updates another node with it's values
@@ -296,7 +298,7 @@ func UpdateNode(currentNode *models.Node, newNode *models.Node) error {
 		if _node.ID == "" {
 			return errors.New("error converting models.Node to schema.Node")
 		}
-		return _node.Upsert(db.WithContext(context.TODO()))
+		return _node.UpdateAll(db.WithContext(context.TODO()))
 	}
 
 	return fmt.Errorf("failed to update node %s, cannot change ID", currentNode.ID.String())

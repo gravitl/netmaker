@@ -77,7 +77,7 @@ func registerDevice(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		errType := logic.Internal
 		switch {
-		case strings.HasPrefix(err.Error(), "error verifying host's identity"):
+		case errors.Is(err, logic.ErrHostVerificationFailed):
 			errType = logic.UnAuthorized
 		case err.Error() == "host does not belong to user",
 			err.Error() == "host already registered to another user",
