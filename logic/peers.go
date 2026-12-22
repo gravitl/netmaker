@@ -76,7 +76,7 @@ func GetCachedHostPeerUpdate(ctx context.Context, hostID string) (models.HostPee
 }
 
 // GetHostPeerInfo - returns cached peer info for a host.
-// Falls back to on-demand computation if the cache is not yet populated.
+// Computes on demand before warmup or when the last refresh skipped this host.
 func GetHostPeerInfo(ctx context.Context, host *schema.Host) (models.HostPeerInfo, error) {
 	tenantID := scope.ID(ctx)
 	hostID := host.ID.String()
@@ -96,7 +96,7 @@ func GetHostPeerInfo(ctx context.Context, host *schema.Host) (models.HostPeerInf
 }
 
 // RefreshHostPeerInfoCache - batch pre-computes peer info for all hosts
-// and stores the results in the cache. Returns the fetched hosts and the
+// and caches only successful results. Returns the fetched hosts and the
 // peer graph built from them so callers can reuse them without redundant DB queries.
 func RefreshHostPeerInfoCache(ctx context.Context) ([]schema.Host, *PeerGraph) {
 	hosts, err := (&schema.Host{}).ListAll(ctx)
@@ -184,13 +184,14 @@ func (g *PeerGraph) HostPeerInfo(ctx context.Context, host *schema.Host) (models
 				}
 			}
 		}
-		var extPeerIDAndAddrs []models.IDandAddr
 		if node.IsIngressGateway {
-			_, extPeerIDAndAddrs, _, err = GetExtPeers(ctx, g, &node, &node, make(map[string]models.PeerIdentity))
-			if err == nil {
-				for _, extPeerIdAndAddr := range extPeerIDAndAddrs {
-					networkPeersInfo[extPeerIdAndAddr.ID] = extPeerIdAndAddr
-				}
+			_, extPeerIDAndAddrs, _, err := GetExtPeers(ctx, g, &node, &node, make(map[string]models.PeerIdentity))
+			if err != nil {
+				slog.Error("failed to retrieve external peer information", "host", host.ID, "node", node.ID, "error", err)
+				return models.HostPeerInfo{}, errors.New("failed to retrieve external peer information")
+			}
+			for _, extPeerIdAndAddr := range extPeerIDAndAddrs {
+				networkPeersInfo[extPeerIdAndAddr.ID] = extPeerIdAndAddr
 			}
 		}
 

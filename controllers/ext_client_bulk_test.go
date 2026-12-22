@@ -3,12 +3,15 @@ package controller
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -411,4 +414,82 @@ func TestBulkExtClientOps_RejectOtherUsersClients(t *testing.T) {
 	assert.Equal(t, http.StatusAccepted, code)
 	code = call(http.MethodDelete, deletePath, models.BulkDeleteRequest{IDs: []string{"aliceclient"}}, bulkDeleteExtClients)
 	assert.Equal(t, http.StatusAccepted, code)
+}
+
+type peerInfoPool struct {
+	*sql.DB
+	failNext error
+}
+
+func (p *peerInfoPool) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if p.failNext != nil && strings.Contains(query, (&schema.Extclient{}).TableName()) && strings.Contains(query, " JOIN ") {
+		err := p.failNext
+		p.failNext = nil
+		return nil, err
+	}
+	return p.DB.QueryContext(ctx, query, args...)
+}
+
+func TestHostPeerInfoExternalClientQueryFailure(t *testing.T) {
+	env := setupExtClientTest(t, "peer-info")
+	ctx, network, node := env.ctx, env.network, env.gateway
+	host := &schema.Host{ID: uuid.MustParse(node.HostID)}
+	t.Cleanup(func() {
+		logic.DeleteNetworkPolicies(ctx, schema.NetworkID(network.Name))
+		_ = node.Delete(ctx)
+		_ = host.Delete(ctx)
+		_ = network.Delete(ctx)
+	})
+	node.Connected = true
+	require.NoError(t, node.Update(ctx))
+	_, err := logic.SyncHostNodesFromDB(ctx, host)
+	require.NoError(t, err)
+	logic.CreateDefaultAclNetworkPolicies(ctx, schema.NetworkID(network.Name))
+	t.Cleanup(func() { logic.InvalidateHostPeerCaches(ctx) })
+	id := host.ID.String()
+	queryErr := errors.New("external client query failed")
+	check := func(code int, key string) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/host/"+id+"/peer_info", nil).WithContext(ctx)
+		w := httptest.NewRecorder()
+		getHostPeerInfo(w, mux.SetURLVars(r, map[string]string{"hostid": id}))
+		assert.Equal(t, code, w.Code)
+		assert.NotContains(t, w.Body.String(), queryErr.Error())
+		if code != http.StatusOK {
+			return
+		}
+		var result struct{ Response models.HostPeerInfo }
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+		peers, ok := result.Response.NetworkPeerIDs[schema.NetworkID(network.Name)]
+		require.True(t, ok)
+		if key == "" {
+			assert.Empty(t, peers)
+		} else {
+			assert.True(t, peers[key].IsExtClient)
+		}
+	}
+	check(http.StatusOK, "")
+	client := env.createExtClient(t, "example-client")
+	pool, err := db.FromContext(ctx).DB()
+	require.NoError(t, err)
+	isolated := db.FromContext(ctx).WithContext(ctx)
+	fault := &peerInfoPool{DB: pool, failNext: queryErr}
+	isolated.Statement.ConnPool = fault
+	ctx = db.WithDB(ctx, isolated)
+	check(http.StatusBadRequest, "")
+	require.NoError(t, fault.failNext)
+	check(http.StatusOK, client.PublicKey)
+	logic.RefreshHostPeerInfoCache(ctx)
+	fault.failNext = queryErr
+	check(http.StatusOK, client.PublicKey)
+	require.ErrorIs(t, fault.failNext, queryErr)
+	logic.RefreshHostPeerInfoCache(ctx)
+	require.NoError(t, fault.failNext)
+	fault.failNext = queryErr
+	check(http.StatusBadRequest, "")
+	require.NoError(t, fault.failNext)
+	check(http.StatusOK, client.PublicKey)
+	require.NoError(t, logic.DeleteExtClient(ctx, client))
+	logic.RefreshHostPeerInfoCache(ctx)
+	check(http.StatusOK, "")
 }
