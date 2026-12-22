@@ -81,3 +81,9 @@ func TestNestedKeysAreBound(t *testing.T) {
 		})
 	}
 }
+
+func TestSQLiteKeysAreEscaped(t *testing.T) {
+	t.Setenv("DATABASE", "sqlite")
+	assert.Equal(t, []interface{}{`$."a\"b\\c"`}, Remove("m", `a"b\c`).Vars)
+	assert.Equal(t, []interface{}{`$."p\""."a\"b\\c"`}, RemoveNested("m", `p"`, `a"b\c`).Vars)
+}

@@ -50,16 +50,25 @@ const (
 	Lte Op = "<="
 )
 
+// sqliteKeyEscaper escapes the characters that would end, or start an escape
+// in, a quoted JSONPath label.
+var sqliteKeyEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
+// sqliteLabel returns key as a quoted JSONPath label, e.g. "netmaker.asdfasdf".
+func sqliteLabel(key string) string {
+	return `"` + sqliteKeyEscaper.Replace(key) + `"`
+}
+
 // sqlitePath returns a JSONPath string that safely handles keys containing
-// dots or other special characters, e.g. $."netmaker.asdfasdf"
+// dots, quotes or other special characters, e.g. $."netmaker.asdfasdf"
 func sqlitePath(key string) string {
-	return fmt.Sprintf(`$."%s"`, key)
+	return "$." + sqliteLabel(key)
 }
 
 // sqliteNestedPath returns the JSONPath of key inside the object at parent,
 // e.g. $."prefs"."theme".
 func sqliteNestedPath(parent, key string) string {
-	return fmt.Sprintf(`$."%s"."%s"`, parent, key)
+	return "$." + sqliteLabel(parent) + "." + sqliteLabel(key)
 }
 
 // keyVar returns the bind value addressing key: the key itself on Postgres,
