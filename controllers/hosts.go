@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -949,7 +950,13 @@ func hostUpdateFallback(w http.ResponseWriter, r *http.Request) {
 		}
 	}(ctx)
 
-	logic.ReturnSuccessResponse(w, r, "updated host data")
+	response := models.HostUpdateResponse{Host: *currentHost}
+	response.Host.HostPass = "" // do not return stored bcrypt hash to the client
+	if len(currentHost.MLKEMCiphertext) > 0 {
+		sum := sha256.Sum256(currentHost.MLKEMCiphertext)
+		response.MLKEMCiphertextSHA256 = sum[:]
+	}
+	logic.ReturnSuccessResponseWithJson(w, r, response, "updated host data")
 }
 
 func ensureHostOwnsNode(r *http.Request, host *schema.Host, nodeID string) (models.Node, *models.ErrorResponse) {
