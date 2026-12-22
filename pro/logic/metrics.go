@@ -67,20 +67,17 @@ func LoadNodeMetricsToCache(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	live, err := livePeerIDs(ctx)
-	if err != nil {
-		slog.Error("failed to list peers, skipping removal of deleted peers from metrics", "error", err)
+	if removeDeletedPeers(ctx, records) {
+		// reloaded, rather than edited in memory, so that only what is stored
+		// gets cached.
+		records, err = (&schema.MetricsRecord{}).List(ctx)
+		if err != nil {
+			return err
+		}
 	}
 	for _, r := range records {
-		metrics := r.Value.Data()
-		if live != nil && removeDeletedPeers(&metrics, live) {
-			r.Value = datatypes.NewJSONType(metrics)
-			if err := r.Upsert(ctx); err != nil {
-				slog.Error("failed to remove deleted peers from metrics", "node", r.Key, "error", err)
-			}
-		}
 		if servercfg.CacheEnabled() {
-			storeMetricsInCache(ctx, r.Key, metrics)
+			storeMetricsInCache(ctx, r.Key, r.Value.Data())
 		}
 	}
 	slog.Info("metrics loading done")
@@ -109,17 +106,30 @@ func livePeerIDs(ctx context.Context) (map[string]struct{}, error) {
 }
 
 // removeDeletedPeers removes the peers that no longer exist from the
-// connectivity of metrics, e.g. nodes deleted before their removal from the
-// metrics of their peers was reliable. Reports whether any was removed.
-func removeDeletedPeers(metrics *models.Metrics, live map[string]struct{}) bool {
-	removed := false
-	for id := range metrics.Connectivity {
-		if _, ok := live[id]; !ok {
-			delete(metrics.Connectivity, id)
-			removed = true
+// connectivity of the metrics records, e.g. nodes deleted before their removal
+// from the metrics of their peers was reliable. Each peer is removed with
+// RemovePeer, so that metrics saved meanwhile aren't overwritten. Reports
+// whether any was removed.
+func removeDeletedPeers(ctx context.Context, records []schema.MetricsRecord) bool {
+	live, err := livePeerIDs(ctx)
+	if err != nil {
+		slog.Error("failed to list peers, skipping removal of deleted peers from metrics", "error", err)
+		return false
+	}
+	deleted := make(map[string]struct{})
+	for _, r := range records {
+		for id := range r.Value.Data().Connectivity {
+			if _, ok := live[id]; !ok {
+				deleted[id] = struct{}{}
+			}
 		}
 	}
-	return removed
+	for id := range deleted {
+		if err := (&schema.MetricsRecord{}).RemovePeer(ctx, id); err != nil {
+			slog.Error("failed to remove deleted peer from metrics", "peer", id, "error", err)
+		}
+	}
+	return len(deleted) > 0
 }
 
 // GetMetrics - gets the metrics
