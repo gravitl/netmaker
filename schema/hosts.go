@@ -289,8 +289,11 @@ func (h *Host) ListDistinct(ctx context.Context, field string) ([]string, error)
 	return values, err
 }
 
+// Upsert saves the whole host row, except mlkem_ciphertext. Callers often save
+// a copy of the host they loaded earlier, so including the ciphertext could undo
+// a newer one. Only SetMLKEMCiphertext writes it.
 func (h *Host) Upsert(ctx context.Context) error {
-	return db.FromContext(ctx).Save(h).Error
+	return db.FromContext(ctx).Omit("mlkem_ciphertext").Save(h).Error
 }
 
 // SetMLKEMCiphertext persists the host's ML-KEM ciphertext.
