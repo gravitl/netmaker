@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"sync/atomic"
 
 	"github.com/gravitl/netmaker/db"
 	"github.com/gravitl/netmaker/netclient/ncutils"
@@ -42,8 +43,15 @@ func RetrievePublicTrafficKey() ([]byte, error) {
 // ErrInvalidMLKEMCiphertext is returned for a host-reported ciphertext of the wrong size.
 var ErrInvalidMLKEMCiphertext = errors.New("invalid ML-KEM ciphertext")
 
+// mlkemKey caches the server's ML-KEM-768 private key. The seed is created once
+// on first run and never changes, so it is read from the DB only until it loads.
+var mlkemKey atomic.Pointer[mlkem.DecapsulationKey768]
+
 // RetrieveMLKEMKey retrieves the server's ML-KEM-768 private key.
 func RetrieveMLKEMKey() (*mlkem.DecapsulationKey768, error) {
+	if key := mlkemKey.Load(); key != nil {
+		return key, nil
+	}
 	seed := &schema.Internal{
 		Key: schema.InternalKey_MqMLKEMSeed,
 	}
@@ -56,7 +64,12 @@ func RetrieveMLKEMKey() (*mlkem.DecapsulationKey768, error) {
 	if err != nil {
 		return nil, err
 	}
-	return mlkem.NewDecapsulationKey768(seedBytes)
+	key, err := mlkem.NewDecapsulationKey768(seedBytes)
+	if err != nil {
+		return nil, err
+	}
+	mlkemKey.Store(key)
+	return key, nil
 }
 
 // RetrieveMLKEMPublicKey returns the server's ML-KEM-768 public key, or nil if
