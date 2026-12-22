@@ -11,6 +11,25 @@ import (
 
 const MinVersion = "v0.17.0"
 
+// MinPQCVersion is the first netclient version that can run Post-Quantum Protection.
+const MinPQCVersion = "v1.8.5"
+
+// HostSupportsPQC reports whether a netclient version can enable Post-Quantum Protection.
+// Development builds are treated as current. Empty or unparsable versions are unsupported.
+func HostSupportsPQC(ver string) bool {
+	if ver == "dev" {
+		return true
+	}
+	if strings.TrimSpace(ver) == "" {
+		return false
+	}
+	lessThan, err := VersionLessThan(ver, MinPQCVersion)
+	if err != nil {
+		return false
+	}
+	return !lessThan
+}
+
 // IsVersionCompatible checks that the version passed is compabtible (>=) with MinVersion
 func IsVersionCompatible(ver string) bool {
 	// during dev, assume developers know what they are doing

@@ -39,7 +39,7 @@ import (
 	"golang.org/x/exp/slog"
 )
 
-var version = "v1.8.0"
+var version = "v1.8.5"
 
 //	@title			NetMaker
 //	@version		1.8.0
