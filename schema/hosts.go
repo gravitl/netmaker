@@ -189,6 +189,10 @@ type Host struct {
 	// OwnerUsername is the Netmaker user who registered this device (desktop/netclient).
 	OwnerUsername string `json:"owner_username" yaml:"owner_username"`
 
+	// MLKEMCiphertext carries the secret this host encapsulated to the server's
+	// ML-KEM key. Hosts report it in models.HostUpdate, never in this struct.
+	MLKEMCiphertext []byte `gorm:"column:mlkem_ciphertext" json:"-" yaml:"-"`
+
 	CreatedAt time.Time `json:"created_at" yaml:"created_at"`
 	UpdatedAt time.Time `json:"updated_at" yaml:"updated_at"`
 }
@@ -285,6 +289,13 @@ func (h *Host) ListDistinct(ctx context.Context, field string) ([]string, error)
 
 func (h *Host) Upsert(ctx context.Context) error {
 	return db.FromContext(ctx).Save(h).Error
+}
+
+// SetMLKEMCiphertext persists the host's ML-KEM ciphertext.
+func (h *Host) SetMLKEMCiphertext(ctx context.Context) error {
+	return db.FromContext(ctx).Model(&Host{}).
+		Where("id = ?", h.ID).
+		Update("mlkem_ciphertext", h.MLKEMCiphertext).Error
 }
 
 // SetTcpProxy persists TCP proxy listen settings on the host (source of truth for gateway listen).

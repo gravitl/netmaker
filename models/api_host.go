@@ -205,6 +205,7 @@ func (a *ApiHost) ConvertAPIHostToNMHost(currentHost *schema.Host) *schema.Host 
 	h.Verbosity = a.Verbosity
 	h.Nodes = currentHost.Nodes
 	h.TrafficKeyPublic = currentHost.TrafficKeyPublic
+	h.MLKEMCiphertext = currentHost.MLKEMCiphertext
 	h.OS = currentHost.OS
 	h.OSFamily = currentHost.OSFamily
 	h.KernelVersion = currentHost.KernelVersion
