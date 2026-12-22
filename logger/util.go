@@ -5,7 +5,15 @@ import (
 )
 
 // Verbosity - current logging verbosity level (optionally set)
+// use SetVerbosity to change it once Log may be running in other goroutines
 var Verbosity = 0
+
+// SetVerbosity - sets the verbosity level used by Log, safe for concurrent use with Log
+func SetVerbosity(level int) {
+	mu.Lock()
+	defer mu.Unlock()
+	Verbosity = level
+}
 
 // MakeString - makes a string using golang string builder
 func MakeString(delimeter string, message ...string) string {
