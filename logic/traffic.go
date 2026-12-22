@@ -98,6 +98,6 @@ func SaveMLKEMCiphertext(ctx context.Context, host *schema.Host, ciphertext []by
 // with a hybrid key. The version check keeps a downgraded host reachable, and
 // the ciphertext check covers a host that upgraded before the server did.
 func UsesHybridTrafficKey(host *schema.Host) bool {
-	supported, err := VersionLessThan(ncutils.LastClassicTrafficKeyVersion, host.Version)
-	return err == nil && supported && len(host.MLKEMCiphertext) > 0
+	older, err := VersionLessThan(host.Version, ncutils.HybridTrafficKeyMinVersion)
+	return err == nil && !older && len(host.MLKEMCiphertext) > 0
 }

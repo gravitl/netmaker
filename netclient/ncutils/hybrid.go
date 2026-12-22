@@ -11,9 +11,9 @@ import (
 	"golang.org/x/crypto/nacl/box"
 )
 
-// LastClassicTrafficKeyVersion is the last release, of both server and client,
-// without hybrid (X25519 + ML-KEM-768) traffic keys. Later versions support them.
-const LastClassicTrafficKeyVersion = "v1.8.5"
+// HybridTrafficKeyMinVersion is the first release, of both server and client,
+// with hybrid (X25519 + ML-KEM-768) traffic keys. It and newer versions use them.
+const HybridTrafficKeyMinVersion = "v1.8.5"
 
 // HKDF labels for DeriveHybridKey. Each direction gets its own key because the
 // two directions use different ciphers.
