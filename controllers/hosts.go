@@ -744,7 +744,11 @@ func hostUpdateFallback(w http.ResponseWriter, r *http.Request) {
 	slog.Info("recieved host update", "name", hostUpdate.Host.Name, "id", hostUpdate.Host.ID, "action", hostUpdate.Action)
 	if err := logic.SaveMLKEMCiphertext(r.Context(), currentHost, hostUpdate.MLKEMCiphertext); err != nil {
 		slog.Error("failed to save ML-KEM ciphertext", "host", currentHost.Name, "error", err)
-		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.BadReq))
+		errType := logic.Internal
+		if errors.Is(err, logic.ErrInvalidMLKEMCiphertext) {
+			errType = logic.BadReq
+		}
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, errType))
 		return
 	}
 	// node, egress and signal identifiers come from the request body, so they

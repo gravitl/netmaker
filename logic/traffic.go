@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/mlkem"
 	"encoding/base64"
+	"errors"
 	"fmt"
 
 	"github.com/gravitl/netmaker/db"
@@ -37,6 +38,9 @@ func RetrievePublicTrafficKey() ([]byte, error) {
 
 	return base64.StdEncoding.DecodeString(mqPublicKey.Value)
 }
+
+// ErrInvalidMLKEMCiphertext is returned for a host-reported ciphertext of the wrong size.
+var ErrInvalidMLKEMCiphertext = errors.New("invalid ML-KEM ciphertext")
 
 // RetrieveMLKEMKey retrieves the server's ML-KEM-768 private key.
 func RetrieveMLKEMKey() (*mlkem.DecapsulationKey768, error) {
@@ -71,7 +75,7 @@ func SaveMLKEMCiphertext(ctx context.Context, host *schema.Host, ciphertext []by
 		return nil
 	}
 	if len(ciphertext) != mlkem.CiphertextSize768 {
-		return fmt.Errorf("invalid ML-KEM ciphertext size: %d", len(ciphertext))
+		return fmt.Errorf("%w: size %d", ErrInvalidMLKEMCiphertext, len(ciphertext))
 	}
 	host.MLKEMCiphertext = ciphertext
 	return host.SetMLKEMCiphertext(ctx)
