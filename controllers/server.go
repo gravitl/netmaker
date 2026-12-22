@@ -369,10 +369,13 @@ func reInit(ctx context.Context, curr, new models.ServerSettings, force bool) {
 	// On NetclientAutoUpdate disable, forced or not, disable AutoUpdate for all hosts.
 	// On force ManageSSH enable, enable ManageSSH for all hosts.
 	// On ManageSSH disable, forced or not, disable ManageSSH for all hosts.
-	if force || !new.EnableFlowLogs || !new.NetclientAutoUpdate || !new.ManageSSH {
+	// On force EnablePQC enable, enable EnablePQC for all hosts.
+	// On EnablePQC disable, forced or not, disable EnablePQC for all hosts.
+	if force || !new.EnableFlowLogs || !new.NetclientAutoUpdate || !new.ManageSSH || !new.EnablePQC {
 		if curr.NetclientAutoUpdate != new.NetclientAutoUpdate ||
 			curr.EnableFlowLogs != new.EnableFlowLogs ||
-			curr.ManageSSH != new.ManageSSH {
+			curr.ManageSSH != new.ManageSSH ||
+			curr.EnablePQC != new.EnablePQC {
 			hosts, _ := (&schema.Host{}).ListAll(ctx)
 			for _, host := range hosts {
 				if curr.NetclientAutoUpdate != new.NetclientAutoUpdate {
@@ -383,6 +386,9 @@ func reInit(ctx context.Context, curr, new models.ServerSettings, force bool) {
 				}
 				if curr.ManageSSH != new.ManageSSH {
 					host.ManageSSH = new.ManageSSH
+				}
+				if curr.EnablePQC != new.EnablePQC {
+					host.EnablePQC = new.EnablePQC
 				}
 				_ = host.Upsert(ctx)
 				_ = mq.HostUpdate(&models.HostUpdate{
@@ -440,6 +446,7 @@ func identifySettingsUpdateAction(old, new models.ServerSettings) schema.Action 
 		old.RacRestrictToSingleNetwork != new.RacRestrictToSingleNetwork ||
 		old.ManageDNS != new.ManageDNS ||
 		old.ManageSSH != new.ManageSSH ||
+		old.EnablePQC != new.EnablePQC ||
 		old.DefaultDomain != new.DefaultDomain ||
 		old.EndpointDetection != new.EndpointDetection {
 		return schema.UpdateClientSettings

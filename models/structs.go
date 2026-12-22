@@ -337,6 +337,7 @@ type ServerConfig struct {
 	EndpointDetection           bool   `yaml:"endpoint_detection"`
 	DefaultDomain               string `yaml:"default_domain"`
 	PeerConnectionCheckInterval string `yaml:"peer_connection_check_interval"`
+	PqcRotationInterval         string `yaml:"pqc_rotation_interval" json:"pqc_rotation_interval"`
 	OldAClsSupport              bool   `json:"-"`
 }
 

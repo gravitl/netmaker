@@ -178,6 +178,8 @@ type Host struct {
 	// ManageSSH controls whether netclient runs its embedded SSH/SCP/SFTP
 	// server on this host.
 	ManageSSH bool `json:"manage_ssh" yaml:"manage_ssh"`
+	// EnablePQC enables experimental post-quantum WireGuard PSK negotiation on netclient.
+	EnablePQC bool `json:"enable_pqc" yaml:"enable_pqc"`
 
 	// MDM device-matching identifiers. Reported by netclient on host check-in
 	// and consumed by the MDM sync worker to match a Netmaker host to its

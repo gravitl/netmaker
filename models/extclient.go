@@ -18,7 +18,15 @@ type ExtClient struct {
 	ClientID        string   `json:"clientid" bson:"clientid"`
 	PrivateKey      string   `json:"privatekey" bson:"privatekey"`
 	PublicKey       string   `json:"publickey" bson:"publickey"`
-	Network         string   `json:"network" bson:"network"`
+	// EnableStaticPQC enables server-managed WireGuard PSK for this config client.
+	EnableStaticPQC bool `json:"enable_static_pqc" bson:"enable_static_pqc"`
+	// StaticPSKEnc is sealed at-rest material; stripped from list/get responses.
+	StaticPSKEnc string `json:"-" bson:"-"`
+	// StaticPSKVersion increments on generate/regenerate.
+	StaticPSKVersion int `json:"static_psk_version,omitempty" bson:"static_psk_version,omitempty"`
+	// StaticPSKUpdatedAt is when the sealed PSK was last written.
+	StaticPSKUpdatedAt *time.Time `json:"static_psk_updated_at,omitempty" bson:"static_psk_updated_at,omitempty"`
+	Network            string     `json:"network" bson:"network"`
 	DNS             string   `json:"dns" bson:"dns"`
 	Address         string   `json:"address" bson:"address"`
 	Address6        string   `json:"address6" bson:"address6"`
@@ -102,6 +110,9 @@ type CustomExtClient struct {
 	Location                   string        `json:"location"` //format: lat,long
 	UseInternetEgress          *bool         `json:"use_internet_egress,omitempty"`
 	SelectedInternetEgressID   string        `json:"selected_internet_egress_id,omitempty"`
+	// EnableStaticPQC, when set, toggles STATIC PSK for the ExtClient.
+	// Nil leaves the stored value unchanged on update.
+	EnableStaticPQC *bool `json:"enable_static_pqc,omitempty"`
 }
 
 // ExtClientTags is the tag set stored on an extclient. JSON requests send a list of tag IDs.

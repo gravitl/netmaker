@@ -200,6 +200,16 @@ func SignalPeer(signal models.Signal) {
 		logger.Log(0, msg)
 		return
 	}
+	if signal.Action == models.PQCInvalidate || signal.Action == models.PQCExchange {
+		if signal.Payload == "" {
+			slog.Error("dropping PQC signal with empty payload", "action", signal.Action)
+			return
+		}
+		if len(signal.Payload) > 16<<10 {
+			slog.Error("dropping PQC signal with oversized payload", "action", signal.Action)
+			return
+		}
+	}
 	node, err := logic.GetNodeByID(signal.FromNodeID)
 	if err != nil {
 		return
