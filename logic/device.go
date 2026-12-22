@@ -595,6 +595,7 @@ func RegisterDevice(ctx context.Context, user *schema.User, newHost *schema.Host
 
 	server := GetServerInfo(ctx)
 	server.TrafficKey = trafficKey
+	server.MLKEMKey = RetrieveMLKEMPublicKey()
 	responseHost := *host
 	responseHost.HostPass = ""
 	return models.RegisterResponse{

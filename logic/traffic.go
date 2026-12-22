@@ -55,6 +55,16 @@ func RetrieveMLKEMKey() (*mlkem.DecapsulationKey768, error) {
 	return mlkem.NewDecapsulationKey768(seedBytes)
 }
 
+// RetrieveMLKEMPublicKey returns the server's ML-KEM-768 public key, or nil if
+// there is none yet. Hosts need it only in register and pull responses.
+func RetrieveMLKEMPublicKey() []byte {
+	key, err := RetrieveMLKEMKey()
+	if err != nil {
+		return nil
+	}
+	return key.EncapsulationKey().Bytes()
+}
+
 // SaveMLKEMCiphertext stores the ML-KEM ciphertext reported by host, if it changed.
 func SaveMLKEMCiphertext(ctx context.Context, host *schema.Host, ciphertext []byte) error {
 	if len(ciphertext) == 0 || bytes.Equal(ciphertext, host.MLKEMCiphertext) {

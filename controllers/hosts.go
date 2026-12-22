@@ -466,6 +466,7 @@ func pull(w http.ResponseWriter, r *http.Request) {
 		SshAuthorizedIdentities: hPU.SshAuthorizedIdentities,
 		ClearAutoRelayThrottle:  resetFailovered,
 	}
+	response.ServerConfig.MLKEMKey = logic.RetrieveMLKEMPublicKey()
 
 	logger.Log(1, hostIDStr, host.Name, "completed a pull")
 	w.WriteHeader(http.StatusOK)
