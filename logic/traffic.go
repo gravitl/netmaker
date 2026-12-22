@@ -1,10 +1,14 @@
 package logic
 
 import (
+	"bytes"
 	"context"
+	"crypto/mlkem"
 	"encoding/base64"
+	"fmt"
 
 	"github.com/gravitl/netmaker/db"
+	"github.com/gravitl/netmaker/netclient/ncutils"
 	"github.com/gravitl/netmaker/schema"
 )
 
@@ -32,4 +36,41 @@ func RetrievePublicTrafficKey() ([]byte, error) {
 	}
 
 	return base64.StdEncoding.DecodeString(mqPublicKey.Value)
+}
+
+// RetrieveMLKEMKey retrieves the server's ML-KEM-768 private key.
+func RetrieveMLKEMKey() (*mlkem.DecapsulationKey768, error) {
+	seed := &schema.Internal{
+		Key: schema.InternalKey_MqMLKEMSeed,
+	}
+	err := seed.Get(db.WithContext(context.TODO()))
+	if err != nil {
+		return nil, err
+	}
+
+	seedBytes, err := base64.StdEncoding.DecodeString(seed.Value)
+	if err != nil {
+		return nil, err
+	}
+	return mlkem.NewDecapsulationKey768(seedBytes)
+}
+
+// SaveMLKEMCiphertext stores the ML-KEM ciphertext reported by host, if it changed.
+func SaveMLKEMCiphertext(ctx context.Context, host *schema.Host, ciphertext []byte) error {
+	if len(ciphertext) == 0 || bytes.Equal(ciphertext, host.MLKEMCiphertext) {
+		return nil
+	}
+	if len(ciphertext) != mlkem.CiphertextSize768 {
+		return fmt.Errorf("invalid ML-KEM ciphertext size: %d", len(ciphertext))
+	}
+	host.MLKEMCiphertext = ciphertext
+	return host.SetMLKEMCiphertext(ctx)
+}
+
+// UsesHybridTrafficKey reports whether messages to and from host are encrypted
+// with a hybrid key. The version check keeps a downgraded host reachable, and
+// the ciphertext check covers a host that upgraded before the server did.
+func UsesHybridTrafficKey(host *schema.Host) bool {
+	supported, err := VersionLessThan(ncutils.LastClassicTrafficKeyVersion, host.Version)
+	return err == nil && supported && len(host.MLKEMCiphertext) > 0
 }
