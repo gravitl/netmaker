@@ -397,7 +397,7 @@ func PublishSingleHostPeerUpdate(ctx context.Context, g *logic.PeerGraph, host *
 		defer wg.Done()
 	}
 	peerUpdate, err := g.PeerUpdateForHost(ctx, "", host, deletedHosts, deletedNode, deletedClients)
-	if err != nil {
+	if err != nil && !errors.Is(err, logic.ErrIncompletePeerUpdate) {
 		return err
 	}
 
@@ -416,12 +416,14 @@ func PublishSingleHostPeerUpdate(ctx context.Context, g *logic.PeerGraph, host *
 	peerUpdate.ReplacePeers = replacePeers
 	peerUpdate.ClearAutoRelayThrottle = clearAutoRelayThrottle
 	peerUpdate.ClearAutoRelayThrottleHostID = clearAutoRelayThrottleHostID
-	if deletedNode == nil && len(deletedClients) == 0 && len(deletedHosts) == 0 {
+	if deletedNode == nil && len(deletedClients) == 0 && len(deletedHosts) == 0 && err == nil {
 		// Do not cache one-shot throttle-clear flags.
 		cached := peerUpdate
 		cached.ClearAutoRelayThrottle = false
 		cached.ClearAutoRelayThrottleHostID = ""
 		logic.StoreHostPeerUpdate(ctx, host.ID.String(), cached)
+	} else {
+		logic.InvalidateHostPeerUpdate(ctx, host.ID.String())
 	}
 	data, err := json.Marshal(&peerUpdate)
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -208,10 +209,24 @@ a. check against each user node, if allowed add rule
 
 */
 
+// ErrIncompletePeerUpdate marks a usable notification that must not be cached.
+var ErrIncompletePeerUpdate = errors.New("failed to retrieve external clients")
+
+type extClientLookupFailedKey struct{}
+
+func recordExtClientListError(ctx context.Context, err error) {
+	if failed, ok := ctx.Value(extClientLookupFailedKey{}).(*atomic.Bool); ok && !failed.Swap(true) {
+		slog.Error("failed to retrieve external clients", "error", err)
+	}
+}
+
 // GetNetworkExtClients - gets the ext clients of given network
 func GetNetworkExtClients(ctx context.Context, network string) ([]models.ExtClient, error) {
 	_extclients, err := (&schema.Extclient{Network: &schema.Network{Name: network}}).ListByNetwork(ctx)
 	if err != nil {
+		if network != "" {
+			recordExtClientListError(ctx, err)
+		}
 		return nil, err
 	}
 	if len(_extclients) == 0 {
@@ -435,6 +450,7 @@ func listExtClients(ctx context.Context, options ...dbtypes.Option) ([]models.Ex
 	})
 	_extclients, err := (&schema.Extclient{}).ListAll(ctx, options...)
 	if err != nil {
+		recordExtClientListError(ctx, err)
 		return nil, err
 	}
 
