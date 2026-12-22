@@ -56,6 +56,12 @@ func sqlitePath(key string) string {
 	return fmt.Sprintf(`$."%s"`, key)
 }
 
+// sqliteNestedPath returns the JSONPath of key inside the object at parent,
+// e.g. $."prefs"."theme".
+func sqliteNestedPath(parent, key string) string {
+	return fmt.Sprintf(`$."%s"."%s"`, parent, key)
+}
+
 // keyVar returns the bind value addressing key: the key itself on Postgres,
 // a JSONPath on SQLite. Keys are always bound, never interpolated, since they
 // can be user-controlled (e.g. usernames that are email addresses).
@@ -125,6 +131,24 @@ func Remove(col string, keys ...string) clause.Expr {
 		return clause.Expr{
 			SQL:  fmt.Sprintf("json_remove(%s, %s)", col, strings.TrimSuffix(strings.Repeat("?, ", len(keys)), ", ")),
 			Vars: vars,
+		}
+	}
+}
+
+// RemoveNested deletes key from the object at parent inside col.
+//
+//	db.Model(&u).UpdateColumn("meta", expr.RemoveNested("meta", "prefs", "theme"))
+func RemoveNested(col, parent, key string) clause.Expr {
+	switch d := CurrentDialect(); d {
+	case DialectPostgres:
+		return clause.Expr{
+			SQL:  fmt.Sprintf("%s #- ARRAY[?::text, ?::text]", col),
+			Vars: []interface{}{parent, key},
+		}
+	default:
+		return clause.Expr{
+			SQL:  fmt.Sprintf("json_remove(%s, ?)", col),
+			Vars: []interface{}{sqliteNestedPath(parent, key)},
 		}
 	}
 }
@@ -231,6 +255,19 @@ func WhereHasKey(col, key string) clause.Expr {
 		return clause.Expr{SQL: fmt.Sprintf("jsonb_exists(%s, ?::text)", col), Vars: []interface{}{keyVar(d, key)}}
 	default:
 		return clause.Expr{SQL: fmt.Sprintf("json_type(%s, ?) IS NOT NULL", col), Vars: []interface{}{keyVar(d, key)}}
+	}
+}
+
+// WhereHasNestedKey matches rows where key is present in the object at parent
+// inside col, whatever its value (including JSON null).
+//
+//	db.Where(expr.WhereHasNestedKey("meta", "prefs", "theme")).Find(&rows)
+func WhereHasNestedKey(col, parent, key string) clause.Expr {
+	switch CurrentDialect() {
+	case DialectPostgres:
+		return clause.Expr{SQL: fmt.Sprintf("jsonb_exists(%s->?::text, ?::text)", col), Vars: []interface{}{parent, key}}
+	default:
+		return clause.Expr{SQL: fmt.Sprintf("json_type(%s, ?) IS NOT NULL", col), Vars: []interface{}{sqliteNestedPath(parent, key)}}
 	}
 }
 
