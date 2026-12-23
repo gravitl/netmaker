@@ -56,6 +56,82 @@ definitions:
       version:
         type: string
     type: object
+  controllers.FlowSession:
+    properties:
+      bytes_recv:
+        type: integer
+      bytes_sent:
+        description: 'From the source''s point of view: sent = upload, recv = download.'
+        type: integer
+      connections:
+        type: integer
+      day:
+        description: Day (UTC) the session started on.
+        type: string
+      dst_id:
+        description: |-
+          DstID is what the destination is grouped on: its entity id (egress route,
+          node, extclient, user, or DNS name for external destinations), else its IP.
+        type: string
+      dst_ips:
+        items:
+          type: string
+        type: array
+      dst_name:
+        type: string
+      dst_type:
+        type: string
+      duration_s:
+        type: integer
+      first_event_at:
+        description: |-
+          FirstEventAt is the start of the session's first connection; LastEventAt the latest
+          event of any of its connections (an end, or the start of one still open).
+        type: string
+      last_event_at:
+        type: string
+      network_id:
+        type: string
+      open_connections:
+        type: integer
+      reported_by:
+        items:
+          $ref: '#/definitions/controllers.FlowSessionReporter'
+        type: array
+      services:
+        items:
+          $ref: '#/definitions/controllers.FlowSessionService'
+        type: array
+      session_id:
+        type: string
+      src_id:
+        type: string
+      src_ips:
+        items:
+          type: string
+        type: array
+      src_type:
+        type: string
+      status:
+        description: |-
+          Status is "active" while LastEventAt is less than 5 minutes old, else "inactive".
+          Sessions are refreshed every 5 minutes, so it can lag by that much.
+        type: string
+    type: object
+  controllers.FlowSessionReporter:
+    properties:
+      host_id:
+        type: string
+      host_name:
+        type: string
+    type: object
+  controllers.FlowSessionService:
+    properties:
+      dst_port:
+        type: integer
+      protocol:
+        type: integer
+    type: object
   datatypes.JSONMap:
     additionalProperties: true
     type: object
@@ -303,6 +379,8 @@ definitions:
       dns:
         type: string
       enable_flow_logs:
+        type: boolean
+      enable_pqc:
         type: boolean
       endpointip:
         type: string
@@ -737,6 +815,11 @@ definitions:
         type: string
       dns:
         type: string
+      enable_static_pqc:
+        description: |-
+          EnableStaticPQC, when set, toggles STATIC PSK for the ExtClient.
+          Nil leaves the stored value unchanged on update.
+        type: boolean
       enabled:
         type: boolean
       extraallowedips:
@@ -975,6 +1058,10 @@ definitions:
         type: string
       dns:
         type: string
+      enable_static_pqc:
+        description: EnableStaticPQC enables server-managed WireGuard PSK for this
+          config client.
+        type: boolean
       enabled:
         type: boolean
       extraallowedips:
@@ -1035,6 +1122,12 @@ definitions:
         description: SelectedInternetEgressID is the internet egress this config file
           uses for full-tunnel exit (empty = none).
         type: string
+      static_psk_updated_at:
+        description: StaticPSKUpdatedAt is when the sealed PSK was last written.
+        type: string
+      static_psk_version:
+        description: StaticPSKVersion increments on generate/regenerate.
+        type: integer
       status:
         $ref: '#/definitions/schema.NodeStatus'
       tags:
@@ -1197,6 +1290,10 @@ definitions:
     - CollectMetrics
   models.HostNetworkInfo:
     properties:
+      enable_pqc:
+        description: EnablePQC is true when this peer host has post-quantum PSK negotiation
+          enabled.
+        type: boolean
       interfaces:
         items:
           $ref: '#/definitions/schema.Iface'
@@ -1257,6 +1354,11 @@ definitions:
           type: array
         type: object
       change_default_gw:
+        type: boolean
+      clear_auto_relay_throttle:
+        description: |-
+          ClearAutoRelayThrottle tells netclient to wipe its local auto-relay
+          signal throttle cache (e.g. after reset_failovered pull).
         type: boolean
       default_gw_ip:
         items:
@@ -1325,6 +1427,12 @@ definitions:
         $ref: '#/definitions/models.EgressDomain'
       host:
         $ref: '#/definitions/schema.Host'
+      mlkemciphertext:
+        description: MLKEMCiphertext is set by hosts, over HTTPS only, on UpdateHost
+          and CheckIn.
+        items:
+          type: integer
+        type: array
       newMetrics:
         $ref: '#/definitions/models.Metrics'
       node:
@@ -1370,6 +1478,10 @@ definitions:
         type: string
       address6:
         type: string
+      enable_pqc:
+        description: EnablePQC is true when this peer host has post-quantum PSK negotiation
+          enabled.
+        type: boolean
       host_id:
         type: string
       id:
@@ -1531,6 +1643,15 @@ definitions:
         type: string
       scope_slug:
         type: string
+    type: object
+  models.Metadata:
+    properties:
+      filters:
+        additionalProperties:
+          items:
+            type: string
+          type: array
+        type: object
     type: object
   models.Metrics:
     properties:
@@ -2149,6 +2270,8 @@ definitions:
   models.PaginatedResponse:
     properties:
       data: {}
+      metadata:
+        $ref: '#/definitions/models.Metadata'
       page:
         type: integer
       per_page:
@@ -2309,6 +2432,10 @@ definitions:
         type: string
       metricsPort:
         type: integer
+      mlkemkey:
+        items:
+          type: integer
+        type: array
       mqpassword:
         type: string
       mqport:
@@ -2316,6 +2443,8 @@ definitions:
       mquserName:
         type: string
       peerConnectionCheckInterval:
+        type: string
+      pqc_rotation_interval:
         type: string
       server:
         type: string
@@ -2365,6 +2494,8 @@ definitions:
         type: string
       enable_flow_logs:
         type: boolean
+      enable_pqc:
+        type: boolean
       endpoint_detection:
         type: boolean
       google_admin_email:
@@ -2405,6 +2536,8 @@ definitions:
         type: string
       posture_check_interval:
         type: string
+      pqc_rotation_interval:
+        type: string
       rac_restrict_to_single_network:
         type: boolean
       smtp_host:
@@ -2437,15 +2570,31 @@ definitions:
           format: int64
           type: integer
         type: object
+      expiry_unix:
+        type: integer
       from_host_id:
         type: string
       from_host_pubkey:
         type: string
       from_node_id:
         type: string
+      instance_id:
+        type: string
       is_pro:
         type: boolean
+      key_epoch:
+        type: integer
       networkID:
+        type: string
+      payload:
+        description: Payload is the WG-wrapped inner PQC message. The server relays
+          it and does not decrypt it.
+        type: string
+      protocol_version:
+        type: integer
+      reason:
+        type: string
+      recovery_id:
         type: string
       reply:
         type: boolean
@@ -2464,10 +2613,14 @@ definitions:
     enum:
     - CONNECTION_NEGOTIATION
     - RELAY_ME
+    - PQC_INVALIDATE
+    - PQC_EXCHANGE
     type: string
     x-enum-varnames:
     - ConnNegotiation
     - RelayME
+    - PQCInvalidate
+    - PQCExchange
   models.SuccessResponse:
     properties:
       code:
@@ -3175,6 +3328,10 @@ definitions:
       dns_status:
         type: string
       enable_flow_logs:
+        type: boolean
+      enable_pqc:
+        description: EnablePQC enables experimental post-quantum WireGuard PSK negotiation
+          on netclient.
         type: boolean
       endpointip:
         items:
@@ -3953,7 +4110,7 @@ info:
   contact: {}
   description: NetMaker API Docs
   title: NetMaker
-  version: 1.8.0
+  version: 1.8.5
 paths:
   /api/dns:
     get:
@@ -4365,6 +4522,43 @@ paths:
       summary: Get config file configuration
       tags:
       - Config Files
+  /api/extclients/{network}/{clientid}/static_psk/regenerate:
+    post:
+      parameters:
+      - description: Network ID
+        in: path
+        name: network
+        required: true
+        type: string
+      - description: Client ID (uuid) or name
+        in: path
+        name: clientid
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.ExtClient'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+      security:
+      - oauth: []
+      summary: Regenerate static WireGuard PSK for an ExtClient
+      tags:
+      - Config Files
   /api/extclients/{network}/{nodeid}:
     post:
       consumes:
@@ -4519,6 +4713,14 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/models.ApiHost'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
         "500":
           description: Internal Server Error
           schema:
@@ -4810,20 +5012,6 @@ paths:
       summary: Test IDP Sync Credentials
       tags:
       - IDP
-  /api/logs:
-    get:
-      produces:
-      - text/plain
-      responses:
-        "200":
-          description: Log file contents
-          schema:
-            type: string
-      security:
-      - oauth: []
-      summary: Fetch today's server log file contents
-      tags:
-      - Logs
   /api/metrics:
     get:
       produces:
@@ -5044,6 +5232,10 @@ paths:
             $ref: '#/definitions/schema.Network'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "403":
+          description: Forbidden
           schema:
             $ref: '#/definitions/models.ErrorResponse'
       security:
@@ -7508,6 +7700,180 @@ paths:
       summary: List flow logs
       tags:
       - Traffic Logs
+  /api/v1/flows/sessions:
+    get:
+      description: |-
+        Sessions group the connections from one source to one destination, split
+        wherever there is no traffic for 5 minutes or more, and at midnight UTC.
+        Sessions from today and yesterday (UTC) are recomputed every 5 minutes, so
+        they may still grow, merge or (rarely) change session_id.
+      parameters:
+      - description: Filter by network ID
+        in: query
+        name: network_id
+        type: string
+      - description: Only sessions active at or after this time (RFC3339)
+        in: query
+        name: from
+        type: string
+      - description: Only sessions active at or before this time (RFC3339)
+        in: query
+        name: to
+        type: string
+      - collectionFormat: multi
+        description: Source type filter (user, node, extclient)
+        in: query
+        items:
+          type: string
+        name: src_type
+        type: array
+      - description: Source entity ID filter
+        in: query
+        name: src_id
+        type: string
+      - description: Sessions of this user (same as src_type=user&src_id=<username>)
+        in: query
+        name: username
+        type: string
+      - collectionFormat: multi
+        description: Destination type filter
+        in: query
+        items:
+          type: string
+        name: dst_type
+        type: array
+      - description: 'Destination filter: entity ID (egress route, node, extclient,
+          user or DNS name) or IP, as returned in dst_id'
+        in: query
+        name: dst_id
+        type: string
+      - description: Session status filter (active, inactive)
+        in: query
+        name: status
+        type: string
+      - description: Page number
+        in: query
+        name: page
+        type: integer
+      - description: Items per page (max 1000)
+        in: query
+        name: per_page
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/controllers.FlowSession'
+            type: array
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+      security:
+      - oauth: []
+      summary: List traffic sessions
+      tags:
+      - Traffic Logs
+  /api/v1/flows/sessions/{session_id}:
+    get:
+      description: |-
+        A session_id disappears if the session is merged into an earlier one, which
+        can happen while it is from today or yesterday (UTC); that returns 404.
+      parameters:
+      - description: Session ID
+        in: path
+        name: session_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/controllers.FlowSession'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+      security:
+      - oauth: []
+      summary: Get a traffic session
+      tags:
+      - Traffic Logs
+  /api/v1/flows/sessions/{session_id}/flows:
+    get:
+      description: |-
+        Every flow log, from every reporting host, of the connections that make up
+        the session, oldest first. Like /api/v1/flows, only logs of finished
+        connections (non-zero end_ts) are returned.
+      parameters:
+      - description: Session ID
+        in: path
+        name: session_id
+        required: true
+        type: string
+      - description: Page number
+        in: query
+        name: page
+        type: integer
+      - description: Items per page (max 1000)
+        in: query
+        name: per_page
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/controllers.FlowRow'
+            type: array
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+      security:
+      - oauth: []
+      summary: List the flow logs of a traffic session
+      tags:
+      - Traffic Logs
   /api/v1/host:
     get:
       parameters:
@@ -7658,6 +8024,13 @@ paths:
           - darwin
           type: string
         name: os
+        type: array
+      - collectionFormat: csv
+        description: Filter by device (netclient) version (repeatable)
+        in: query
+        items:
+          type: string
+        name: version
         type: array
       - description: Search across fields
         in: query
@@ -8871,6 +9244,67 @@ paths:
       summary: List a node's auto-relayed peers
       tags:
       - Auto Relay
+  /api/v1/node/{nodeid}/auto_relayed_peers/{peerid}:
+    delete:
+      parameters:
+      - description: Node ID
+        in: path
+        name: nodeid
+        required: true
+        type: string
+      - description: Peer Node ID
+        in: path
+        name: peerid
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.SuccessResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+      security:
+      - oauth: []
+      summary: Clear one auto-relayed peer connection for a node
+      tags:
+      - Auto Relay
+  /api/v1/node/{nodeid}/auto_relayed_peers/reset:
+    post:
+      parameters:
+      - description: Node ID
+        in: path
+        name: nodeid
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.SuccessResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+      security:
+      - oauth: []
+      summary: Reset all auto-relayed peer connections for a node
+      tags:
+      - Auto Relay
   /api/v1/nodes/{network}:
     get:
       parameters:
@@ -9909,15 +10343,21 @@ paths:
         name: tenant_id
         required: true
         type: string
+      - description: Page number
+        in: query
+        name: page
+        type: integer
+      - description: Items per page
+        in: query
+        name: per_page
+        type: integer
       produces:
       - application/json
       responses:
         "200":
           description: OK
           schema:
-            items:
-              $ref: '#/definitions/models.ReturnUser'
-            type: array
+            $ref: '#/definitions/models.PaginatedResponse'
         "404":
           description: Not Found
           schema:
@@ -10699,6 +11139,119 @@ paths:
       summary: Validate a user's email
       tags:
       - Users
+  /api/v2/dns:
+    get:
+      parameters:
+      - description: Network ID
+        in: query
+        name: network
+        required: true
+        type: string
+      - description: Search across name, address and address6
+        in: query
+        name: q
+        type: string
+      - description: Page number
+        in: query
+        name: page
+        type: integer
+      - description: Items per page
+        in: query
+        name: per_page
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.PaginatedResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+      security:
+      - oauth: []
+      summary: List DNS records in a network (paginated)
+      tags:
+      - DNS
+  /api/v2/egress:
+    get:
+      parameters:
+      - description: Network ID
+        in: query
+        name: network
+        required: true
+        type: string
+      - collectionFormat: csv
+        description: Filter by status
+        in: query
+        items:
+          enum:
+          - active
+          - inactive
+          type: string
+        name: status
+        type: array
+      - collectionFormat: csv
+        description: Filter by NAT mode
+        in: query
+        items:
+          enum:
+          - disabled
+          - direct
+          - virtual
+          type: string
+        name: nat
+        type: array
+      - collectionFormat: csv
+        description: Filter by route type
+        in: query
+        items:
+          enum:
+          - site
+          - apps
+          - internet
+          type: string
+        name: route_type
+        type: array
+      - description: Search across name, description, range, virtual range, domains,
+          peer names and tag names
+        in: query
+        name: q
+        type: string
+      - description: Page number
+        in: query
+        name: page
+        type: integer
+      - description: Items per page
+        in: query
+        name: per_page
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.PaginatedResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+      security:
+      - oauth: []
+      summary: List egress resources (paginated)
+      tags:
+      - Egress
   /api/v2/enrollment-keys:
     get:
       parameters:
@@ -10730,6 +11283,162 @@ paths:
       summary: Lists EnrollmentKeys (paginated)
       tags:
       - EnrollmentKeys
+  /api/v2/nameserver:
+    get:
+      parameters:
+      - description: Network ID
+        in: query
+        name: network
+        required: true
+        type: string
+      - description: Search across name, description, servers, match domains and domains
+        in: query
+        name: q
+        type: string
+      - description: Page number
+        in: query
+        name: page
+        type: integer
+      - description: Items per page
+        in: query
+        name: per_page
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.PaginatedResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+      security:
+      - oauth: []
+      summary: List nameservers in a network (paginated)
+      tags:
+      - DNS
+  /api/v2/pending_hosts:
+    get:
+      parameters:
+      - description: Network ID
+        in: query
+        name: network
+        required: true
+        type: string
+      - description: Search across host name and owner
+        in: query
+        name: q
+        type: string
+      - description: Page number
+        in: query
+        name: page
+        type: integer
+      - description: Items per page
+        in: query
+        name: per_page
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.PaginatedResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+      security:
+      - oauth: []
+      summary: List pending hosts in a network (paginated)
+      tags:
+      - Hosts
+  /api/v2/posture_check:
+    get:
+      parameters:
+      - description: Network ID
+        in: query
+        name: network
+        required: true
+        type: string
+      - description: Search by name
+        in: query
+        name: q
+        type: string
+      - description: Page number
+        in: query
+        name: page
+        type: integer
+      - description: Items per page
+        in: query
+        name: per_page
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.PaginatedResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+      security:
+      - oauth: []
+      summary: List Posture Checks (paginated)
+      tags:
+      - Posture Check
+  /api/v2/tags:
+    get:
+      parameters:
+      - description: Network ID
+        in: query
+        name: network
+        required: true
+        type: string
+      - description: Search by tag name
+        in: query
+        name: q
+        type: string
+      - description: Page number
+        in: query
+        name: page
+        type: integer
+      - description: Items per page
+        in: query
+        name: per_page
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.PaginatedResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+      security:
+      - oauth: []
+      summary: List Tags in a network (paginated)
+      tags:
+      - TAG
   /api/v2/users:
     get:
       parameters:
