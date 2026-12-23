@@ -178,6 +178,17 @@ type HostUpdate struct {
 	Signal       Signal
 	EgressDomain EgressDomain
 	NewMetrics   Metrics
+	// MLKEMCiphertext is set by hosts, over HTTPS only, on UpdateHost and CheckIn.
+	MLKEMCiphertext []byte `json:",omitempty"`
+}
+
+// HostUpdateResponse is the Response of a successful HTTPS host update.
+type HostUpdateResponse struct {
+	// The host as the server has it after the update.
+	schema.Host
+	// MLKEMCiphertextSHA256 is the SHA-256 of the ML-KEM ciphertext the server
+	// has stored for the host, so the host only trusts a ciphertext it stored.
+	MLKEMCiphertextSHA256 []byte `json:"mlkem_ciphertext_sha256,omitempty"`
 }
 
 // HostTurnRegister - struct for host turn registration

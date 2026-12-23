@@ -203,6 +203,7 @@ func UpdateHost(ctx context.Context, newHost, currentHost *schema.Host) {
 	newHost.Nodes = currentHost.Nodes
 	newHost.PublicKey = currentHost.PublicKey
 	newHost.TrafficKeyPublic = currentHost.TrafficKeyPublic
+	newHost.MLKEMCiphertext = currentHost.MLKEMCiphertext
 	newHost.EntraDeviceID = currentHost.EntraDeviceID
 	newHost.SerialNumber = currentHost.SerialNumber
 	newHost.HardwareUUID = currentHost.HardwareUUID

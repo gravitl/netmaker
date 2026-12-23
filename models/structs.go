@@ -328,6 +328,7 @@ type ServerConfig struct {
 	Broker                      string `yaml:"broker"`
 	IsPro                       bool   `yaml:"isee" json:"Is_EE"`
 	TrafficKey                  []byte `yaml:"traffickey"`
+	MLKEMKey                    []byte `yaml:"mlkem_key" json:",omitempty"`
 	MetricInterval              string `yaml:"metric_interval"`
 	MetricsPort                 int    `yaml:"metrics_port"`
 	IPDetectionInterval         int    `yaml:"ip_detection_interval"`
