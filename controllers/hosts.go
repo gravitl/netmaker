@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -531,6 +532,7 @@ func pull(w http.ResponseWriter, r *http.Request) {
 		SshAuthorizedIdentities: hPU.SshAuthorizedIdentities,
 		ClearAutoRelayThrottle:  resetFailovered,
 	}
+	response.ServerConfig.MLKEMKey = logic.RetrieveMLKEMPublicKey()
 
 	logger.Log(1, hostIDStr, host.Name, "completed a pull")
 	w.WriteHeader(http.StatusOK)
@@ -598,6 +600,17 @@ func updateHost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	newHost := newHostData.ConvertAPIHostToNMHost(currHost)
+
+	if newHost.EnablePQC && !logic.HostSupportsPQC(currHost.Version) {
+		if !currHost.EnablePQC {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(
+				fmt.Errorf("Post-Quantum Protection requires netclient %s or later", logic.MinPQCVersion),
+				logic.BadReq,
+			))
+			return
+		}
+		newHost.EnablePQC = false
+	}
 
 	if logic.IsUserOwnedHost(currHost) && newHost.IsDefault && !currHost.IsDefault {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(
@@ -741,6 +754,15 @@ func hostUpdateFallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.Info("recieved host update", "name", hostUpdate.Host.Name, "id", hostUpdate.Host.ID, "action", hostUpdate.Action)
+	if err := logic.SaveMLKEMCiphertext(r.Context(), currentHost, hostUpdate.MLKEMCiphertext); err != nil {
+		slog.Error("failed to save ML-KEM ciphertext", "host", currentHost.Name, "error", err)
+		errType := logic.Internal
+		if errors.Is(err, logic.ErrInvalidMLKEMCiphertext) {
+			errType = logic.BadReq
+		}
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, errType))
+		return
+	}
 	// node, egress and signal identifiers come from the request body, so they
 	// must be bound to the authenticated host before acting on them.
 	switch hostUpdate.Action {
@@ -939,7 +961,13 @@ func hostUpdateFallback(w http.ResponseWriter, r *http.Request) {
 		}
 	}(ctx)
 
-	logic.ReturnSuccessResponse(w, r, "updated host data")
+	response := models.HostUpdateResponse{Host: *currentHost}
+	response.Host.HostPass = "" // do not return stored bcrypt hash to the client
+	if len(currentHost.MLKEMCiphertext) > 0 {
+		sum := sha256.Sum256(currentHost.MLKEMCiphertext)
+		response.MLKEMCiphertextSHA256 = sum[:]
+	}
+	logic.ReturnSuccessResponseWithJson(w, r, response, "updated host data")
 }
 
 func ensureHostOwnsNode(r *http.Request, host *schema.Host, nodeID string) (models.Node, *models.ErrorResponse) {

@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/mlkem"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
@@ -39,7 +40,7 @@ import (
 	"golang.org/x/exp/slog"
 )
 
-var version = "v1.8.0"
+var version = "v1.8.5"
 
 //	@title			NetMaker
 //	@version		1.8.0
@@ -181,6 +182,11 @@ func initialize() { // Client Mode Prereq Check
 			logger.Log(0, "error setting mq keys: ", err.Error())
 		}
 
+		err = setMLKEMKey()
+		if err != nil {
+			logger.Log(0, "error setting ML-KEM key: ", err.Error())
+		}
+
 	} else {
 		if err := logic.LoadJWTSecret(); err != nil {
 			logger.Log(0, "JWT secret not yet available from master pod, retrying in background: ", err.Error())
@@ -302,7 +308,10 @@ func runMessageQueue(wg *sync.WaitGroup, ctx context.Context) {
 					err.Error(),
 				)
 			}
-			if err := logic.DeleteNode(ctx, node, true); err != nil {
+			// scoped to the node's tenant, so that its metrics, and the
+			// cached metrics of its peers, are cleaned up.
+			nodeCtx := scope.WithContext(ctx, scope.TenantScope, node.TenantID)
+			if err := logic.DeleteNode(nodeCtx, node, true); err != nil {
 				slog.Error(
 					"error deleting expired node",
 					"nodeid",
@@ -430,4 +439,26 @@ func setMqKeys() error {
 	}
 
 	return mqPublicKey.Set(ctx)
+}
+
+// setMLKEMKey creates the server's ML-KEM key for hybrid traffic keys on first run.
+func setMLKEMKey() error {
+	ctx := db.WithContext(context.TODO())
+	seed := &schema.Internal{
+		Key: schema.InternalKey_MqMLKEMSeed,
+	}
+	err := seed.Get(ctx)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	if seed.Value != "" {
+		return nil
+	}
+
+	key, err := mlkem.GenerateKey768()
+	if err != nil {
+		return err
+	}
+	seed.Value = base64.StdEncoding.EncodeToString(key.Bytes())
+	return seed.Set(ctx)
 }

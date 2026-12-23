@@ -37,7 +37,28 @@ func decryptMsgWithHost(host *schema.Host, msg []byte) ([]byte, error) {
 		return nil, err
 	}
 
+	if logic.UsesHybridTrafficKey(host) {
+		key, err := deriveHybridHostKey(host, serverPrivTKey, nodePubTKey, ncutils.HybridHostToServer)
+		if err != nil {
+			return nil, err
+		}
+		return ncutils.BoxOpenWithKey(msg, key)
+	}
+
 	return ncutils.DeChunk(msg, nodePubTKey, serverPrivTKey)
+}
+
+// deriveHybridHostKey computes the hybrid key shared with host for one direction.
+func deriveHybridHostKey(host *schema.Host, serverPrivKey, hostPubKey *[32]byte, direction string) (*[32]byte, error) {
+	mlkemKey, err := logic.RetrieveMLKEMKey()
+	if err != nil {
+		return nil, err
+	}
+	secret, err := mlkemKey.Decapsulate(host.MLKEMCiphertext)
+	if err != nil {
+		return nil, err
+	}
+	return ncutils.DeriveHybridKey(serverPrivKey, hostPubKey, secret, host.MLKEMCiphertext, direction)
 }
 
 func DecryptMsg(node *models.Node, msg []byte) ([]byte, error) {
@@ -157,7 +178,8 @@ func encryptMsg(host *schema.Host, msg []byte) ([]byte, error) {
 }
 
 // deriveHostTrafficKey computes the AES-256 key shared with host, derived via
-// ECDH between the server's private traffic key and the host's public one.
+// ECDH between the server's private traffic key and the host's public one, and
+// mixed with an ML-KEM secret for hosts that use hybrid keys.
 func deriveHostTrafficKey(host *schema.Host) ([]byte, error) {
 	trafficKey, err := logic.RetrievePrivateTrafficKey()
 	if err != nil {
@@ -170,6 +192,13 @@ func deriveHostTrafficKey(host *schema.Host) ([]byte, error) {
 	hostPubKey, err := ncutils.ConvertBytesToKey(host.TrafficKeyPublic)
 	if err != nil {
 		return nil, err
+	}
+	if logic.UsesHybridTrafficKey(host) {
+		key, err := deriveHybridHostKey(host, serverPrivKey, hostPubKey, ncutils.HybridServerToHost)
+		if err != nil {
+			return nil, err
+		}
+		return key[:], nil
 	}
 	return ncutils.DeriveSharedKey(serverPrivKey, hostPubKey)
 }

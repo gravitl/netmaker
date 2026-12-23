@@ -371,7 +371,7 @@ func reInit(ctx context.Context, curr, new models.ServerSettings, force bool) {
 	// On NetclientAutoUpdate disable, forced or not, disable AutoUpdate for all hosts.
 	// On force ManageSSH enable, enable ManageSSH for all hosts.
 	// On ManageSSH disable, forced or not, disable ManageSSH for all hosts.
-	// On force EnablePQC enable, enable EnablePQC for all hosts.
+	// On force EnablePQC enable, enable EnablePQC for hosts that support it.
 	// On EnablePQC disable, forced or not, disable EnablePQC for all hosts.
 	if force || !new.EnableFlowLogs || !new.NetclientAutoUpdate || !new.ManageSSH || !new.EnablePQC {
 		if curr.NetclientAutoUpdate != new.NetclientAutoUpdate ||
@@ -390,7 +390,11 @@ func reInit(ctx context.Context, curr, new models.ServerSettings, force bool) {
 					host.ManageSSH = new.ManageSSH
 				}
 				if curr.EnablePQC != new.EnablePQC {
-					host.EnablePQC = new.EnablePQC
+					if new.EnablePQC {
+						host.EnablePQC = logic.HostSupportsPQC(host.Version)
+					} else {
+						host.EnablePQC = false
+					}
 				}
 				_ = host.Upsert(ctx)
 				_ = mq.HostUpdate(&models.HostUpdate{
