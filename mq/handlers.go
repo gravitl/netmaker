@@ -33,63 +33,6 @@ func DefaultHandler(client mqtt.Client, msg mqtt.Message) {
 	slog.Info("mqtt default handler", "topic", msg.Topic(), "message", msg.Payload())
 }
 
-// UpdateNode  message Handler -- handles updates from client nodes
-func UpdateNode(client mqtt.Client, msg mqtt.Message) {
-	id, err := GetID(msg.Topic())
-	if err != nil {
-		slog.Error("error getting node.ID ", "topic", msg.Topic(), "error", err)
-		return
-	}
-	currentNode, err := logic.GetNodeByID(id)
-	if err != nil {
-		slog.Error("error getting node", "id", id, "error", err)
-		return
-	}
-	decrypted, decryptErr := DecryptMsg(&currentNode, msg.Payload())
-	if decryptErr != nil {
-		slog.Error("failed to decrypt message for node", "id", id, "error", decryptErr)
-		return
-	}
-	var newNode models.Node
-	if err := json.Unmarshal(decrypted, &newNode); err != nil {
-		slog.Error("error unmarshaling payload", "error", err)
-		return
-	}
-
-	ifaceDelta := logic.IfaceDelta(&currentNode, &newNode)
-	newNode.SetLastCheckIn()
-	if err := logic.UpdateNode(&currentNode, &newNode); err != nil {
-		slog.Error("error saving node", "id", id, "error", err)
-		return
-	}
-	if ifaceDelta { // reduce number of unneeded updates, by only sending on iface changes
-		if !newNode.Connected {
-			host := &schema.Host{ID: newNode.HostID}
-			if err := host.Get(db.WithContext(context.TODO())); err != nil {
-				slog.Error("failed to get host for the node", "nodeid", newNode.ID.String(), "error", err)
-				return
-			}
-			ctx := scope.WithContext(db.WithContext(context.Background()), scope.TenantScope, host.TenantID)
-			err = PublishDeletedNodePeerUpdate(ctx, nil, &newNode)
-			g, err := logic.LoadPeerGraph(ctx)
-			if err == nil {
-				PublishSingleHostPeerUpdate(ctx, g, host, nil, nil, nil, false, false, "", nil)
-			}
-		} else {
-			host := &schema.Host{ID: currentNode.HostID}
-			if err = host.Get(db.WithContext(context.TODO())); err == nil {
-				ctx := scope.WithContext(db.WithContext(context.Background()), scope.TenantScope, host.TenantID)
-				err = PublishPeerUpdate(ctx, false)
-			}
-		}
-		if err != nil {
-			slog.Warn("error updating peers when node informed the server of an interface change", "nodeid", currentNode.ID, "error", err)
-		}
-	}
-
-	slog.Info("updated node", "id", id, "newnodeid", newNode.ID)
-}
-
 // UpdateHost  message Handler -- handles host updates from clients
 func UpdateHost(client mqtt.Client, msg mqtt.Message) {
 	id, err := GetID(msg.Topic())
