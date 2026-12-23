@@ -45,6 +45,8 @@ const EnrollmentKeyLength = 32
 
 // EnrollmentKey - the key used to register hosts and join them to specific networks
 type EnrollmentKey struct {
+	// ID identifies the key in audit events (not serialized).
+	ID                string    `json:"-"`
 	Expiration        time.Time `json:"expiration"`
 	UsesRemaining     int       `json:"uses_remaining"`
 	Value             string    `json:"value"`

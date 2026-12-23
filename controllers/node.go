@@ -222,7 +222,7 @@ func authorizeHostIdentity(r *http.Request, authToken string) (string, error) {
 		return hostID, nil
 	}
 
-	username, _, _, userErr := logic.VerifyUserToken(r.Context(), authToken)
+	username, _, _, userErr := logic.VerifyUserToken(r.Context(), authToken, false)
 	if userErr != nil || username == "" || username == logic.MasterUser {
 		return "", logic.Unauthorized_Err
 	}
