@@ -48,6 +48,7 @@ type HostPeerUpdate struct {
 	NameServers             []string                         `json:"name_servers"`
 	DnsNameservers          []Nameserver                     `json:"dns_nameservers"`
 	EgressWithDomains       []EgressDomain                   `json:"egress_with_domains"`
+	AppProxyAssignments     []AppProxyAssignment             `json:"app_proxy_assignments,omitempty"`
 	AutoRelayNodes          map[schema.NetworkID][]Node      `json:"auto_relay_nodes"`
 	GwNodes                 map[schema.NetworkID][]Node      `json:"gw_nodes"`
 	AddressIdentityMap      map[string]PeerIdentity          `json:"address_identity_map"`
@@ -67,11 +68,34 @@ type SSHAuthorizedIdentity struct {
 }
 
 type EgressDomain struct {
-	ID          string      `json:"id"`
-	Node        Node        `json:"node"`
-	Host        schema.Host `json:"host"`
-	Domain      string      `json:"domain"`
-	ResolvedIPs []string    `json:"resolved_ips,omitempty"`
+	ID          string                   `json:"id"`
+	Node        Node                     `json:"node"`
+	Host        schema.Host              `json:"host"`
+	Domain      string                   `json:"domain"`
+	ResolvedIPs []string                 `json:"resolved_ips,omitempty"`
+	RoutingMode schema.EgressRoutingMode `json:"routing_mode,omitempty"`
+}
+
+// AppProxyGateway is a routing node that can terminate App Proxy SOCKS.
+type AppProxyGateway struct {
+	NodeID     string `json:"node_id"`
+	HostID     string `json:"host_id"`
+	Address    string `json:"address,omitempty"`
+	Address6   string `json:"address6,omitempty"`
+	Port       uint16 `json:"port"`
+	Metric     int    `json:"metric"`
+	ProxyReady bool   `json:"proxy_ready,omitempty"`
+}
+
+// AppProxyAssignment is published to consumers and gateways for app_proxy egress.
+type AppProxyAssignment struct {
+	ID       string            `json:"id"`
+	Name     string            `json:"name"`
+	Network  string            `json:"network"`
+	Domains  []string          `json:"domains"`
+	Gateways []AppProxyGateway `json:"gateways"`
+	Revision uint64            `json:"revision"`
+	Consumer bool              `json:"consumer,omitempty"`
 }
 type Nameserver struct {
 	IPs            []string `json:"ips"`

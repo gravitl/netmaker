@@ -147,6 +147,7 @@ func createEgress(w http.ResponseWriter, r *http.Request) {
 		Range:              egressRange,
 		Nat:                req.Nat,
 		Mode:               req.Mode,
+		RoutingMode:        logic.NormalizeEgressRoutingMode(req.RoutingMode),
 		BypassEgressRoutes: logic.ResolveBypassEgressRoutesForCreate(&req, inetGw),
 		Nodes:              make(datatypes.JSONMap),
 		Tags:               make(datatypes.JSONMap),
@@ -216,7 +217,7 @@ func createEgress(w http.ResponseWriter, r *http.Request) {
 	// 	}
 
 	// }
-	if len(normDomains) > 0 && !logic.HasEgressDomainAns(e) {
+	if len(normDomains) > 0 && !logic.HasEgressDomainAns(e) && !logic.IsAppProxyEgress(e) {
 		if req.Nodes != nil {
 			for nodeID := range req.Nodes {
 				node, err := logic.GetNodeByID(nodeID)
@@ -542,6 +543,10 @@ func updateEgress(w http.ResponseWriter, r *http.Request) {
 	e.Description = req.Description
 	e.Name = req.Name
 	logic.ApplyConfiguredDomainsToEgress(&e, normDomains)
+	e.RoutingMode = logic.NormalizeEgressRoutingMode(req.RoutingMode)
+	if e.RoutingMode == schema.IPRouting {
+		e.RoutingMode = ""
+	}
 	e.Status = req.Status
 	if req.PresetID != "" {
 		e.PresetID = req.PresetID
@@ -601,6 +606,7 @@ func updateEgress(w http.ResponseWriter, r *http.Request) {
 		"domain_ans_by_domain": e.DomainAnsByDomain,
 		"virtual_range":        e.VirtualRange,
 		"preset_id":            e.PresetID,
+		"routing_mode":         e.RoutingMode,
 		"updated_at":           e.UpdatedAt,
 	}
 
@@ -640,7 +646,7 @@ func updateEgress(w http.ResponseWriter, r *http.Request) {
 			}(e)
 		}
 	}
-	if len(normDomains) > 0 && !logic.HasEgressDomainAns(e) {
+	if len(normDomains) > 0 && !logic.HasEgressDomainAns(e) && !logic.IsAppProxyEgress(e) {
 		if req.Nodes != nil {
 			for nodeID := range req.Nodes {
 				node, err := logic.GetNodeByID(nodeID)

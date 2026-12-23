@@ -522,6 +522,7 @@ func pull(w http.ResponseWriter, r *http.Request) {
 		IsInternetGw:            hPU.IsInternetGw,
 		NameServers:             hPU.NameServers,
 		EgressWithDomains:       hPU.EgressWithDomains,
+		AppProxyAssignments:     hPU.AppProxyAssignments,
 		EndpointDetection:       logic.IsEndpointDetectionEnabled(r.Context()),
 		DnsNameservers:          hPU.DnsNameservers,
 		ReplacePeers:            hPU.ReplacePeers,
@@ -981,6 +982,9 @@ func shouldApplyEgressDomainAnsUpdate(e schema.Egress, reportedRanges []string) 
 		return false
 	}
 	if logic.IsAWSEgressPreset(e.PresetID) && logic.HasEgressDomainAns(e) {
+		return false
+	}
+	if logic.IsAppProxyEgress(e) {
 		return false
 	}
 	return true

@@ -253,7 +253,7 @@ func EgressDNs(ctx context.Context, network string) (entries []models.DNSEntry) 
 		if !egI.Status {
 			continue
 		}
-		if IsDomainBasedEgress(egI) && HasEgressDomainAns(egI) {
+		if IsDomainBasedEgress(egI) && HasEgressDomainAns(egI) && !IsAppProxyEgress(egI) {
 			for _, name := range ConfiguredDomainsForEgress(egI) {
 				entry := models.DNSEntry{
 					Name: name,

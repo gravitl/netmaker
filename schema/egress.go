@@ -32,17 +32,28 @@ const (
 	EgressTypeInternet EgressType = "internet"
 )
 
+// EgressRoutingMode selects how domain/app egress is delivered to clients.
+// Empty means IP Routing so old records keep the current path.
+type EgressRoutingMode string
+
+const (
+	IPRouting EgressRoutingMode = "ip_routing"
+	AppProxy  EgressRoutingMode = "app_proxy"
+)
+
 type Egress struct {
-	ID           string            `gorm:"primaryKey" json:"id"`
-	TenantID     string            `gorm:"default:'';index" json:"tenant_id"`
-	Name         string            `gorm:"name" json:"name"`
-	Network      string            `gorm:"network" json:"network"`
-	Description  string            `gorm:"description" json:"description"`
-	Type         EgressType        `gorm:"column:egress_type;default:cidr;index" json:"type"`
-	Nodes        datatypes.JSONMap `gorm:"nodes" json:"nodes"`
-	Tags         datatypes.JSONMap `gorm:"tags" json:"tags"`
-	Range        string            `gorm:"range" json:"range"`
-	Mode         EgressNATMode     `gorm:"mode;default:direct_nat" json:"mode"`
+	ID          string            `gorm:"primaryKey" json:"id"`
+	TenantID    string            `gorm:"default:'';index" json:"tenant_id"`
+	Name        string            `gorm:"name" json:"name"`
+	Network     string            `gorm:"network" json:"network"`
+	Description string            `gorm:"description" json:"description"`
+	Type        EgressType        `gorm:"column:egress_type;default:cidr;index" json:"type"`
+	Nodes       datatypes.JSONMap `gorm:"nodes" json:"nodes"`
+	Tags        datatypes.JSONMap `gorm:"tags" json:"tags"`
+	Range       string            `gorm:"range" json:"range"`
+	Mode        EgressNATMode     `gorm:"mode;default:direct_nat" json:"mode"`
+	// RoutingMode is ip_routing or app_proxy. Empty is treated as ip_routing.
+	RoutingMode  EgressRoutingMode `gorm:"routing_mode" json:"routing_mode"`
 	VirtualRange string            `gorm:"virtual_range" json:"virtual_range"`
 	// Domains is the user-configured hostname list (exact or *.suffix).
 	Domains datatypes.JSONSlice[string] `gorm:"domains" json:"domains"`

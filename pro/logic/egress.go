@@ -26,6 +26,13 @@ func ValidateEgressReq(ctx context.Context, e *schema.Egress) error {
 		return errors.New("network id is empty")
 	}
 	logic.NormalizeEgressType(e)
+	e.RoutingMode = logic.NormalizeEgressRoutingMode(e.RoutingMode)
+	if e.RoutingMode == schema.IPRouting {
+		e.RoutingMode = ""
+	}
+	if err := logic.ValidateEgressRoutingMode(*e); err != nil {
+		return err
+	}
 	if !logic.GetFeatureFlags(ctx).EnableOverlappingEgressRanges && e.Mode == schema.VirtualNAT {
 		return errors.New("virtual NAT not supported on your plan")
 	}

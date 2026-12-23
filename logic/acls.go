@@ -1898,7 +1898,7 @@ func GetAclRulesForNode(ctx context.Context, g *PeerGraph, targetnodeI *models.N
 						if len(selectedIP4) > 0 || len(selectedIP6) > 0 {
 							egressRanges4 = append(egressRanges4, selectedIP4...)
 							egressRanges6 = append(egressRanges6, selectedIP6...)
-						} else if servercfg.IsPro && IsDomainBasedEgress(eI) && HasEgressDomainAns(eI) {
+						} else if servercfg.IsPro && IsDomainBasedEgress(eI) && HasEgressDomainAns(eI) && !IsAppProxyEgress(eI) {
 							for _, domainAnsI := range AllDomainAnsFromEgress(eI) {
 								ip, cidr, err := net.ParseCIDR(domainAnsI)
 								if err == nil {
@@ -1938,7 +1938,7 @@ func GetAclRulesForNode(ctx context.Context, g *PeerGraph, targetnodeI *models.N
 						if len(selectedIP4) > 0 || len(selectedIP6) > 0 {
 							egressRanges4 = append(egressRanges4, selectedIP4...)
 							egressRanges6 = append(egressRanges6, selectedIP6...)
-						} else if servercfg.IsPro && IsDomainBasedEgress(e) && HasEgressDomainAns(e) {
+						} else if servercfg.IsPro && IsDomainBasedEgress(e) && HasEgressDomainAns(e) && !IsAppProxyEgress(e) {
 							for _, domainAnsI := range AllDomainAnsFromEgress(e) {
 								ip, cidr, err := net.ParseCIDR(domainAnsI)
 								if err == nil {
@@ -2451,7 +2451,7 @@ func GetEgressRulesForNode(ctx context.Context, targetnode models.Node) (rules m
 				if len(selectedIP4) > 0 || len(selectedIP6) > 0 {
 					aclRule.Dst = append(aclRule.Dst, selectedIP4...)
 					aclRule.Dst6 = append(aclRule.Dst6, selectedIP6...)
-				} else if servercfg.IsPro && IsDomainBasedEgress(egI) && HasEgressDomainAns(egI) {
+				} else if servercfg.IsPro && IsDomainBasedEgress(egI) && HasEgressDomainAns(egI) && !IsAppProxyEgress(egI) {
 					for _, domainAnsI := range AllDomainAnsFromEgress(egI) {
 						ip, cidr, err := net.ParseCIDR(domainAnsI)
 						if err == nil {
@@ -2590,7 +2590,7 @@ func appendExtClientRemoteEgressFwdRules(
 				dst6 = append(dst6, selectedIP6...)
 				continue
 			}
-			if servercfg.IsPro && IsDomainBasedEgress(egI) && HasEgressDomainAns(egI) {
+			if servercfg.IsPro && IsDomainBasedEgress(egI) && HasEgressDomainAns(egI) && !IsAppProxyEgress(egI) {
 				for _, domainAnsI := range AllDomainAnsFromEgress(egI) {
 					ip, cidr, parseErr := net.ParseCIDR(domainAnsI)
 					if parseErr != nil {
@@ -3082,7 +3082,7 @@ func getDefaultRelayedEgressFwRulesOnGw(ctx context.Context, node models.Node, r
 		if egI.VirtualRange != "" {
 			egressRange = egI.VirtualRange
 		}
-		if servercfg.IsPro && IsDomainBasedEgress(egI) && HasEgressDomainAns(egI) {
+		if servercfg.IsPro && IsDomainBasedEgress(egI) && HasEgressDomainAns(egI) && !IsAppProxyEgress(egI) {
 			for _, domainAnsI := range AllDomainAnsFromEgress(egI) {
 				AppendEgressPolicyRange(egI, domainAnsI, &dst4, &dst6)
 			}
@@ -3332,7 +3332,7 @@ func computeEgressDstsForAcl(
 			dst6 = append(dst6, selectedIP6...)
 			continue
 		}
-		if servercfg.IsPro && IsDomainBasedEgress(egI) && HasEgressDomainAns(egI) {
+		if servercfg.IsPro && IsDomainBasedEgress(egI) && HasEgressDomainAns(egI) && !IsAppProxyEgress(egI) {
 			for _, domainAnsI := range AllDomainAnsFromEgress(egI) {
 				ip, cidr, parseErr := net.ParseCIDR(domainAnsI)
 				if parseErr != nil {

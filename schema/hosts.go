@@ -180,6 +180,10 @@ type Host struct {
 	ManageSSH bool `json:"manage_ssh" yaml:"manage_ssh"`
 	// EnablePQC enables experimental post-quantum WireGuard PSK negotiation on netclient.
 	EnablePQC bool `json:"enable_pqc" yaml:"enable_pqc"`
+	// AppProxyConsumer is true when this host can intercept synthetic App Proxy traffic.
+	AppProxyConsumer bool `json:"app_proxy_consumer,omitempty" yaml:"app_proxy_consumer,omitempty"`
+	// AppProxyGateway is true when this host can serve App Proxy SOCKS on overlay.
+	AppProxyGateway bool `json:"app_proxy_gateway,omitempty" yaml:"app_proxy_gateway,omitempty"`
 
 	// MDM device-matching identifiers. Reported by netclient on host check-in
 	// and consumed by the MDM sync worker to match a Netmaker host to its

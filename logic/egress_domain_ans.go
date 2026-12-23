@@ -54,6 +54,9 @@ func AllDomainAnsFromEgress(e schema.Egress) []string {
 
 // HasEgressDomainAns is true when at least one resolved CIDR exists for any domain.
 func HasEgressDomainAns(e schema.Egress) bool {
+	if IsAppProxyEgress(e) {
+		return false
+	}
 	return len(AllDomainAnsFromEgress(e)) > 0
 }
 

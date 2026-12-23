@@ -343,6 +343,9 @@ func (g *PeerGraph) PeerUpdateForHost(ctx context.Context, network string, host 
 		if len(egsWithDomain) > 0 {
 			hostPeerUpdate.EgressWithDomains = append(hostPeerUpdate.EgressWithDomains, egsWithDomain...)
 		}
+		if asg := AppProxyAssignmentsForNode(ctx, &node); len(asg) > 0 {
+			hostPeerUpdate.AppProxyAssignments = append(hostPeerUpdate.AppProxyAssignments, asg...)
+		}
 		hostPeerUpdate = SetDefaultGw(node, hostPeerUpdate)
 		if !hostPeerUpdate.IsInternetGw {
 			hostPeerUpdate.IsInternetGw = IsInternetGw(node) || NodeIsInternetEgressRouter(ctx, node.ID.String(), node.Network)

@@ -371,6 +371,16 @@ func UpdateHostFromClient(ctx context.Context, newHost, currHost *schema.Host) (
 		sendPeerUpdate = true
 		peerUpdateReasons = append(peerUpdateReasons, "tcp_proxy_cert_fingerprint")
 	}
+	if currHost.AppProxyConsumer != newHost.AppProxyConsumer {
+		currHost.AppProxyConsumer = newHost.AppProxyConsumer
+		sendPeerUpdate = true
+		peerUpdateReasons = append(peerUpdateReasons, "app_proxy_consumer")
+	}
+	if currHost.AppProxyGateway != newHost.AppProxyGateway {
+		currHost.AppProxyGateway = newHost.AppProxyGateway
+		sendPeerUpdate = true
+		peerUpdateReasons = append(peerUpdateReasons, "app_proxy_gateway")
+	}
 
 	if sendPeerUpdate {
 		slog.Debug("UpdateHostFromClient: sendPeerUpdate",

@@ -37,6 +37,13 @@ func validateEgressReq(ctx context.Context, e *schema.Egress) error {
 		return errors.New("network id is empty")
 	}
 	NormalizeEgressType(e)
+	e.RoutingMode = NormalizeEgressRoutingMode(e.RoutingMode)
+	if e.RoutingMode == schema.IPRouting {
+		e.RoutingMode = ""
+	}
+	if err := ValidateEgressRoutingMode(*e); err != nil {
+		return err
+	}
 	if err := ValidateEgressAppNATMode(*e); err != nil {
 		return err
 	}
@@ -157,6 +164,40 @@ func ApplyConfiguredDomainsToEgress(e *schema.Egress, domains []string) {
 // IsDomainBasedEgress is true when this egress has at least one configured logical domain.
 func IsDomainBasedEgress(e schema.Egress) bool {
 	return len(ConfiguredDomainsForEgress(e)) > 0
+}
+
+const DefaultAppProxyPort uint16 = 11080
+
+// NormalizeEgressRoutingMode maps empty/unknown-legacy values to IP Routing.
+func NormalizeEgressRoutingMode(mode schema.EgressRoutingMode) schema.EgressRoutingMode {
+	switch mode {
+	case schema.AppProxy:
+		return schema.AppProxy
+	case schema.IPRouting, "":
+		return schema.IPRouting
+	default:
+		return mode
+	}
+}
+
+// ValidateEgressRoutingMode rejects unknown modes and app_proxy on non-domain egress.
+func ValidateEgressRoutingMode(e schema.Egress) error {
+	mode := e.RoutingMode
+	if mode == "" {
+		return nil
+	}
+	if mode != schema.IPRouting && mode != schema.AppProxy {
+		return fmt.Errorf("unknown routing_mode %q", mode)
+	}
+	if mode == schema.AppProxy && !IsDomainBasedEgress(e) {
+		return errors.New("app_proxy routing_mode requires domain or app egress")
+	}
+	return nil
+}
+
+// IsAppProxyEgress is true when a domain/app egress opted into transparent App Proxy.
+func IsAppProxyEgress(e schema.Egress) bool {
+	return IsDomainBasedEgress(e) && NormalizeEgressRoutingMode(e.RoutingMode) == schema.AppProxy
 }
 
 // IsEgressInternetGateway is true when type is internet or range is "*" (full internet egress).
@@ -1266,6 +1307,9 @@ func appendEgressRangesToReq(req *models.EgressGatewayRequest, e schema.Egress, 
 			RouteMetric:    metric,
 		})
 	}
+	if IsAppProxyEgress(e) {
+		return
+	}
 	if IsDomainBasedEgress(e) && HasEgressDomainAns(e) {
 		req.Ranges = append(req.Ranges, AllDomainAnsFromEgress(e)...)
 		for _, domainAnsI := range AllDomainAnsFromEgress(e) {
@@ -1373,6 +1417,9 @@ func GetEgressDomainsByAccessForUser(ctx context.Context, user *schema.User, net
 				continue
 			}
 		}
+		if IsAppProxyEgress(e) {
+			continue
+		}
 		if IsDomainBasedEgress(e) && HasEgressDomainAns(e) {
 			for _, d := range ConfiguredDomainsForEgress(e) {
 				d = normalizeEgressDomain(d)
@@ -1404,6 +1451,9 @@ func GetEgressDomainNSForNode(ctx context.Context, node *models.Node) (returnNsL
 			if !NodeHasEgressAccess(ctx, node, &e, acls) {
 				continue
 			}
+		}
+		if IsAppProxyEgress(e) {
+			continue
 		}
 		if IsDomainBasedEgress(e) && HasEgressDomainAns(e) {
 			var routingNodeIPs []string
@@ -1571,12 +1621,17 @@ func ListAllByRoutingNodeWithDomain(egs []schema.Egress, nodeID string) (egWithD
 		}
 		if _, ok := egI.Nodes[nodeID]; ok {
 			for _, d := range ConfiguredDomainsForEgress(egI) {
+				resolved := DomainAnsForDomain(egI, d)
+				if IsAppProxyEgress(egI) {
+					resolved = nil
+				}
 				egWithDomain = append(egWithDomain, models.EgressDomain{
 					ID:          egI.ID,
 					Domain:      d,
-					ResolvedIPs: DomainAnsForDomain(egI, d),
+					ResolvedIPs: resolved,
 					Node:        node,
 					Host:        *host,
+					RoutingMode: NormalizeEgressRoutingMode(egI.RoutingMode),
 				})
 			}
 
@@ -1587,4 +1642,76 @@ func ListAllByRoutingNodeWithDomain(egs []schema.Egress, nodeID string) (egWithD
 
 func normalizeEgressDomain(domain string) string {
 	return strings.TrimSpace(strings.ToLower(domain))
+}
+
+func egressNodeMetric(v any) int {
+	switch n := v.(type) {
+	case int:
+		return n
+	case int64:
+		return int(n)
+	case float64:
+		return int(n)
+	default:
+		return 0
+	}
+}
+
+// AppProxyAssignmentsForNode returns app_proxy policies this node consumes or serves.
+func AppProxyAssignmentsForNode(ctx context.Context, node *models.Node) []models.AppProxyAssignment {
+	if node == nil {
+		return nil
+	}
+	eli, err := (&schema.Egress{Network: node.Network}).ListByNetwork(ctx)
+	if err != nil {
+		return nil
+	}
+	acls := ListNetworkAccessDevicePolicies(ctx, schema.NetworkID(node.Network))
+	defaultDevicePolicy, _ := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), schema.DevicePolicy)
+	var out []models.AppProxyAssignment
+	for _, e := range eli {
+		if !e.Status || !IsAppProxyEgress(e) {
+			continue
+		}
+		_, isRouter := e.Nodes[node.ID.String()]
+		if !isRouter && !defaultDevicePolicy.Enabled && !NodeHasEgressAccess(ctx, node, &e, acls) {
+			continue
+		}
+		asg := models.AppProxyAssignment{
+			ID:       e.ID,
+			Name:     e.Name,
+			Network:  e.Network,
+			Domains:  ConfiguredDomainsForEgress(e),
+			Revision: uint64(e.UpdatedAt.Unix()),
+			Consumer: defaultDevicePolicy.Enabled || NodeHasEgressAccess(ctx, node, &e, acls),
+		}
+		for nodeID, metric := range e.Nodes {
+			routingNode, err := GetNodeByID(nodeID)
+			if err != nil {
+				continue
+			}
+			gw := models.AppProxyGateway{
+				NodeID: nodeID,
+				HostID: routingNode.HostID.String(),
+				Port:   DefaultAppProxyPort,
+				Metric: egressNodeMetric(metric),
+			}
+			gwHost := &schema.Host{ID: routingNode.HostID}
+			if err := gwHost.Get(db.WithContext(ctx)); err == nil {
+				gw.ProxyReady = gwHost.AppProxyGateway
+			}
+			if routingNode.Address.IP != nil {
+				gw.Address = routingNode.Address.IP.String()
+			}
+			if routingNode.Address6.IP != nil {
+				gw.Address6 = routingNode.Address6.IP.String()
+			}
+			asg.Gateways = append(asg.Gateways, gw)
+		}
+		if len(asg.Domains) == 0 || len(asg.Gateways) == 0 {
+			continue
+		}
+		out = append(out, asg)
+	}
+	return out
 }
