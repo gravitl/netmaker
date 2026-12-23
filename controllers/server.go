@@ -62,6 +62,7 @@ func cpuProfile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 }
+
 // @Summary     Write a memory profile snapshot
 // @Router      /api/server/mem_profile [post]
 // @Tags        Server
@@ -183,7 +184,8 @@ func allowUsers(next http.Handler) http.HandlerFunc {
 		} else {
 			authToken = tokenSplit[1]
 		}
-		user, _, _, err := logic.VerifyUserToken(r.Context(), authToken)
+		// pre-MFA tokens are accepted so that clients can tell if MFA is enforced.
+		user, _, _, err := logic.VerifyUserToken(r.Context(), authToken, true)
 		if err != nil || user == "" {
 			if err != nil {
 				logger.Log(4, "unauthorized:", err.Error())
