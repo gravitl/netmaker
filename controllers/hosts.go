@@ -601,6 +601,17 @@ func updateHost(w http.ResponseWriter, r *http.Request) {
 
 	newHost := newHostData.ConvertAPIHostToNMHost(currHost)
 
+	if newHost.EnablePQC && !logic.HostSupportsPQC(currHost.Version) {
+		if !currHost.EnablePQC {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(
+				fmt.Errorf("Post-Quantum Protection requires netclient %s or later", logic.MinPQCVersion),
+				logic.BadReq,
+			))
+			return
+		}
+		newHost.EnablePQC = false
+	}
+
 	if logic.IsUserOwnedHost(currHost) && newHost.IsDefault && !currHost.IsDefault {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(
 			errors.New("user-registered devices cannot be marked as default hosts"),

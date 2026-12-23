@@ -186,7 +186,7 @@ func CreateHost(ctx context.Context, h *schema.Host) error {
 		h.DNS = "no"
 	}
 	h.ManageSSH = GetServerSettings(ctx).ManageSSH
-	h.EnablePQC = GetServerSettings(ctx).EnablePQC
+	h.EnablePQC = GetServerSettings(ctx).EnablePQC && HostSupportsPQC(h.Version)
 
 	return h.Upsert(ctx)
 }
@@ -245,6 +245,9 @@ func UpdateHost(ctx context.Context, newHost, currentHost *schema.Host) {
 
 	if !GetFeatureFlags(ctx).EnableFlowLogs || !GetServerSettings(ctx).EnableFlowLogs {
 		newHost.EnableFlowLogs = false
+	}
+	if newHost.EnablePQC && !HostSupportsPQC(currentHost.Version) {
+		newHost.EnablePQC = false
 	}
 	if newHost.IsDefault && !currentHost.IsDefault {
 		newHost.IsStaticPort = true
