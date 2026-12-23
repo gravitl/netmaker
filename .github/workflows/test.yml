@@ -37,6 +37,30 @@ jobs:
           GOOS=darwin GOARCH=amd64 go build -o nmctl
           GOOS=darwin GOARCH=arm64 go build -o nmctl
           GOOS=windows GOARCH=amd64 go build -o nmctl
+          GOOS=windows GOARCH=arm64 go build -o nmctl
+
+  nmctl-windows-arm64:
+    runs-on: windows-11-arm
+    env:
+      CGO_ENABLED: 0
+    defaults:
+      run:
+        working-directory: cli
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+      - name: Build
+        run: go build -o nmctl.exe .
+      - name: Smoke test
+        run: ./nmctl.exe --help
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test ./... -v
 
   tests:
     runs-on: ubuntu-22.04
