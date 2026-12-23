@@ -40,7 +40,12 @@ func UpdateHost(client mqtt.Client, msg mqtt.Message) {
 		slog.Error("error getting host.ID sent on ", "topic", msg.Topic(), "error", err)
 		return
 	}
-	currentHost := &schema.Host{ID: uuid.MustParse(id)}
+	hostID, err := uuid.Parse(id)
+	if err != nil {
+		slog.Error("invalid host id in topic", "topic", msg.Topic(), "error", err)
+		return
+	}
+	currentHost := &schema.Host{ID: hostID}
 	if err := currentHost.Get(db.WithContext(context.TODO())); err != nil {
 		slog.Error("error getting host", "id", id, "error", err)
 		return
@@ -166,7 +171,12 @@ func SignalPeer(signal models.Signal) {
 	}
 	signal.NetworkID = node.Network
 	signal.IsPro = servercfg.IsPro
-	peerHost := &schema.Host{ID: uuid.MustParse(signal.ToHostID)}
+	peerHostID, err := uuid.Parse(signal.ToHostID)
+	if err != nil {
+		slog.Error("failed to signal, invalid peer host id", "id", signal.ToHostID, "error", err)
+		return
+	}
+	peerHost := &schema.Host{ID: peerHostID}
 	if err := peerHost.Get(db.WithContext(context.TODO())); err != nil {
 		slog.Error("failed to signal, peer host not found", "error", err)
 		return
