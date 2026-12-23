@@ -186,8 +186,8 @@ func CreateHost(ctx context.Context, h *schema.Host) error {
 		h.DNS = "no"
 	}
 	h.ManageSSH = GetServerSettings(ctx).ManageSSH
+	h.EnablePQC = GetServerSettings(ctx).EnablePQC && HostSupportsPQC(h.Version)
 
-	checkForZombieHosts(ctx, h)
 	return h.Upsert(ctx)
 }
 
@@ -203,6 +203,7 @@ func UpdateHost(ctx context.Context, newHost, currentHost *schema.Host) {
 	newHost.Nodes = currentHost.Nodes
 	newHost.PublicKey = currentHost.PublicKey
 	newHost.TrafficKeyPublic = currentHost.TrafficKeyPublic
+	newHost.MLKEMCiphertext = currentHost.MLKEMCiphertext
 	newHost.EntraDeviceID = currentHost.EntraDeviceID
 	newHost.SerialNumber = currentHost.SerialNumber
 	newHost.HardwareUUID = currentHost.HardwareUUID
@@ -244,6 +245,9 @@ func UpdateHost(ctx context.Context, newHost, currentHost *schema.Host) {
 
 	if !GetFeatureFlags(ctx).EnableFlowLogs || !GetServerSettings(ctx).EnableFlowLogs {
 		newHost.EnableFlowLogs = false
+	}
+	if newHost.EnablePQC && !HostSupportsPQC(currentHost.Version) {
+		newHost.EnablePQC = false
 	}
 	if newHost.IsDefault && !currentHost.IsDefault {
 		newHost.IsStaticPort = true
@@ -300,7 +304,7 @@ func UpdateHostFromClient(ctx context.Context, newHost, currHost *schema.Host) (
 				continue
 			}
 			if len(node.AutoRelayedPeers) > 0 {
-				ResetAutoRelayedPeer(ctx, &node)
+				_, _ = ResetAutoRelayedPeer(ctx, &node)
 			}
 		}
 	}
@@ -401,9 +405,7 @@ func UpdateHostNode(ctx context.Context, h *schema.Host, newNode *models.Node) (
 		go SetPeerMetricsDisconnected(ctx, newNode.ID.String())
 	}
 	publishPeerUpdate = true
-	if len(currentNode.AutoRelayedPeers) > 0 {
-		ResetAutoRelayedPeer(ctx, &currentNode)
-	}
+	_, _ = ResetAutoRelayedPeer(ctx, &currentNode)
 	if !wasConnected && newNode.Connected {
 		if err := EnsureAutoExitNode(ctx, h, &currentNode); err != nil {
 			slog.Warn("auto exit node assignment failed", "node", currentNode.ID.String(), "network", currentNode.Network, "error", err)
@@ -509,33 +511,6 @@ func UpdateHostNetwork(h *schema.Host, network string, add bool) (*models.Node, 
 	}
 
 	return nil, errors.New("host not part of the network " + network)
-}
-
-// AssociateNodeToHost - associates a node with a host and persists both.
-func AssociateNodeToHost(n *models.Node, h *schema.Host) error {
-	if n == nil || h == nil {
-		return errors.New("node and host are required")
-	}
-	if len(h.ID.String()) == 0 || h.ID == uuid.Nil {
-		return ErrInvalidHostID
-	}
-
-	currentHost := &schema.Host{ID: h.ID}
-	if err := currentHost.Get(db.WithContext(context.TODO())); err != nil {
-		return fmt.Errorf("failed to fetch host before node association: %w", err)
-	}
-
-	n.HostID = h.ID
-	if err := UpsertNode(n); err != nil {
-		return err
-	}
-
-	h.Nodes = currentHost.Nodes
-	if !StringSliceContains(h.Nodes, n.ID.String()) {
-		h.Nodes = append(h.Nodes, n.ID.String())
-	}
-
-	return h.Upsert(db.WithContext(context.TODO()))
 }
 
 // DisassociateNodeFromHost - deletes a node and removes from host nodes

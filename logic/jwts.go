@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -292,8 +293,7 @@ func GetUserNameFromToken(ctx context.Context, authtoken string) (username strin
 	return "", Unauthorized_Err
 }
 
-// VerifyUserToken func will used to Verify the JWT Token while using APIS
-func VerifyUserToken(ctx context.Context, tokenString string) (username string, issuperadmin, isadmin bool, err error) {
+func VerifyUserToken(ctx context.Context, tokenString string, allowPreAuth bool) (username string, issuperadmin, isadmin bool, err error) {
 	claims := &models.UserClaims{}
 
 	if tokenString == servercfg.GetMasterKey() && servercfg.GetMasterKey() != "" {
@@ -303,6 +303,9 @@ func VerifyUserToken(ctx context.Context, tokenString string) (username string, 
 	token, err := jwt.ParseWithClaims(tokenString, claims, jwtKeyFunc)
 	if err != nil {
 		return "", false, false, err
+	}
+	if !allowPreAuth && slices.Contains(claims.Audience, "auth:mfa") {
+		return "", false, false, Unauthorized_Err
 	}
 	if claims.TokenType == models.AccessTokenType {
 		jti := claims.ID
@@ -328,6 +331,9 @@ func VerifyUserToken(ctx context.Context, tokenString string) (username string, 
 		}
 		if err != nil {
 			return "", false, false, err
+		}
+		if user.AccountDisabled {
+			return "", false, false, errors.New("user account disabled")
 		}
 
 		err = checkUserAccess(ctx, user.ID, claims)

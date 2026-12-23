@@ -146,7 +146,7 @@ func (g *PeerGraph) HostPeerInfo(ctx context.Context, host *schema.Host) (models
 			continue
 		}
 		networkPeersInfo := make(models.PeerMap)
-		defaultDevicePolicy, _ := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), models.DevicePolicy)
+		defaultDevicePolicy, _ := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), schema.DevicePolicy)
 
 		currentPeers := g.NetworkNodes(node.Network)
 		for _, peer := range currentPeers {
@@ -180,6 +180,7 @@ func (g *PeerGraph) HostPeerInfo(ctx context.Context, host *schema.Host) (models
 					Network:    peer.Network,
 					ListenPort: peerHost.ListenPort,
 					UserName:   peerHost.OwnerUsername,
+					EnablePQC:  peerHost.EnablePQC,
 				}
 			}
 		}
@@ -215,9 +216,9 @@ func defaultsAllowAllTraffic(device, user models.Acl, acls []models.Acl) bool {
 			continue
 		}
 		switch acl.RuleType {
-		case models.DevicePolicy:
+		case schema.DevicePolicy:
 			deviceOn = true
-		case models.UserPolicy:
+		case schema.UserPolicy:
 			userOn = true
 		}
 	}
@@ -332,8 +333,8 @@ func (g *PeerGraph) PeerUpdateForHost(ctx context.Context, network string, host 
 		hostPeerUpdate.Nodes = append(hostPeerUpdate.Nodes, node)
 		acls := ListNetworkAccessAcls(ctx, schema.NetworkID(node.Network))
 		eli, _ := (&schema.Egress{Network: node.Network}).ListByNetwork(ctx)
-		defaultUserPolicy, _ := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), models.UserPolicy)
-		defaultDevicePolicy, _ := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), models.DevicePolicy)
+		defaultUserPolicy, _ := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), schema.UserPolicy)
+		defaultDevicePolicy, _ := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), schema.DevicePolicy)
 		GetNodeEgressInfo(&node, eli, acls)
 		ResolveInternetExitRoutingNode(&node)
 		SuppressInternetExitIfNoACLAccess(ctx, &node, eli, acls, defaultDevicePolicy.Enabled)
@@ -355,8 +356,8 @@ func (g *PeerGraph) PeerUpdateForHost(ctx context.Context, network string, host 
 			if defaultsAllowAllTraffic(defaultDevicePolicy, defaultUserPolicy, acls) {
 				aclRule := models.AclRule{
 					ID:              fmt.Sprintf("%s-allowed-network-rules", node.ID.String()),
-					AllowedProtocol: models.ALL,
-					Direction:       models.TrafficDirectionBi,
+					AllowedProtocol: schema.ALL,
+					Direction:       schema.TrafficDirectionBi,
 					Allowed:         true,
 					IPList:          []net.IPNet{node.NetworkRange},
 					IP6List:         []net.IPNet{node.NetworkRange6},
@@ -631,6 +632,7 @@ func (g *PeerGraph) PeerUpdateForHost(ctx context.Context, network string, host 
 					UserName:                peerHost.OwnerUsername,
 					TcpProxyEndpoint:        tcpProxyEndpointForPeer(&peer, peerHost, host),
 					TcpProxyCertFingerprint: tcpProxyCertFingerprintForPeer(&peer, peerHost),
+					EnablePQC:               peerHost.EnablePQC,
 				}
 				if prev, ok := hostPeerUpdate.PeerIDs[peerHost.PublicKey.String()]; ok && ida.TcpProxyEndpoint == "" && prev.TcpProxyEndpoint != "" {
 					ida.TcpProxyEndpoint = prev.TcpProxyEndpoint
@@ -913,6 +915,7 @@ func buildHostNetworkInfo(peerHost *schema.Host, peer *models.Node, prev *models
 		ListenPort:   peerHost.ListenPort,
 		IsStaticPort: peerHost.IsStaticPort,
 		IsStatic:     peerHost.IsStatic,
+		EnablePQC:    peerHost.EnablePQC,
 	}
 	if peer.IsGw && peerHost.TcpProxyEnabled {
 		info.TcpProxyEnabled = true

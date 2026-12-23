@@ -25,8 +25,15 @@ func routeDeclaresQuery(currentRoute *mux.Route, keys ...string) bool {
 	return false
 }
 
-func routeDeclaresNetworkQuery(currentRoute *mux.Route) bool {
-	return routeDeclaresQuery(currentRoute, "network", "network_id")
+// declaredNetworkQuery returns the query key the route uses for its network, or
+// an empty string if it declares none.
+func declaredNetworkQuery(currentRoute *mux.Route) string {
+	for _, key := range []string{"network", "network_id"} {
+		if routeDeclaresQuery(currentRoute, key) {
+			return key
+		}
+	}
+	return ""
 }
 
 func routeDeclaresUsernameQuery(currentRoute *mux.Route) bool {
@@ -54,11 +61,11 @@ func userMiddleWare(handler http.Handler) http.Handler {
 		r.Header.Set("TARGET_RSRC_ID", "")
 		r.Header.Set("RAC", "")
 		r.Header.Set("NET_ID", params["network"])
-		if params["network"] == "" && routeDeclaresNetworkQuery(currentRoute) {
-			if v := r.URL.Query().Get("network"); v != "" {
-				r.Header.Set("NET_ID", v)
-			} else if v := r.URL.Query().Get("network_id"); v != "" {
-				r.Header.Set("NET_ID", v)
+		if params["network"] == "" {
+			// Only trust the key the route declares, since that is the one the
+			// handler acts on. Any other key is ignored.
+			if key := declaredNetworkQuery(currentRoute); key != "" {
+				r.Header.Set("NET_ID", r.URL.Query().Get(key))
 			}
 		}
 		if strings.Contains(route, "host") || strings.Contains(route, "nodes") || strings.Contains(route, "pending_hosts") {

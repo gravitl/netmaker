@@ -47,6 +47,7 @@ type ApiHost struct {
 	DNS                     string     `json:"dns"               yaml:"dns"`
 	EnableFlowLogs          bool       `json:"enable_flow_logs" yaml:"enable_flow_logs"`
 	ManageSSH               bool       `json:"manage_ssh" yaml:"manage_ssh"`
+	EnablePQC               bool       `json:"enable_pqc"`
 	Location                string     `json:"location"`
 	CountryCode             string     `json:"country_code"`
 	// Device-matching identifiers reported by netclient; read-only via the API.
@@ -122,6 +123,7 @@ func NewApiHostFromSchemaHost(h *schema.Host, populateNetworkNodes bool) *ApiHos
 	a.DNS = h.DNS
 	a.EnableFlowLogs = h.EnableFlowLogs
 	a.ManageSSH = h.ManageSSH
+	a.EnablePQC = h.EnablePQC
 	a.Location = h.Location
 	a.CountryCode = h.CountryCode
 	a.EntraDeviceID = h.EntraDeviceID
@@ -205,6 +207,7 @@ func (a *ApiHost) ConvertAPIHostToNMHost(currentHost *schema.Host) *schema.Host 
 	h.Verbosity = a.Verbosity
 	h.Nodes = currentHost.Nodes
 	h.TrafficKeyPublic = currentHost.TrafficKeyPublic
+	h.MLKEMCiphertext = currentHost.MLKEMCiphertext
 	h.OS = currentHost.OS
 	h.OSFamily = currentHost.OSFamily
 	h.KernelVersion = currentHost.KernelVersion
@@ -217,6 +220,7 @@ func (a *ApiHost) ConvertAPIHostToNMHost(currentHost *schema.Host) *schema.Host 
 	h.EnableFlowLogs = a.EnableFlowLogs
 	h.OwnerUsername = currentHost.OwnerUsername
 	h.ManageSSH = a.ManageSSH
+	h.EnablePQC = a.EnablePQC
 	h.TcpProxyEnabled = a.TcpProxyEnabled
 	h.TcpProxyListenPort = a.TcpProxyListenPort
 	if mode, err := schema.NormaliseTcpProxyTLSMode(a.TcpProxyTLSMode); err == nil {

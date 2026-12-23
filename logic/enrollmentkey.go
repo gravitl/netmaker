@@ -264,6 +264,7 @@ func ModelsEnrollmentKeyFromSchema(key schema.EnrollmentKey) models.EnrollmentKe
 		tags = append(tags, key.Name)
 	}
 	return models.EnrollmentKey{
+		ID:                key.ID,
 		Expiration:        key.Expiration,
 		UsesRemaining:     key.UsesRemaining,
 		Value:             key.Value,
@@ -283,6 +284,7 @@ func ModelsEnrollmentKeyFromSchema(key schema.EnrollmentKey) models.EnrollmentKe
 // SchemaEnrollmentKeyFromModels converts a models enrollment key to the schema type.
 func SchemaEnrollmentKeyFromModels(key models.EnrollmentKey) *schema.EnrollmentKey {
 	sk := &schema.EnrollmentKey{
+		ID:                key.ID,
 		Value:             key.Value,
 		Networks:          append(datatypes.JSONSlice[string](nil), key.Networks...),
 		Unlimited:         key.Unlimited,

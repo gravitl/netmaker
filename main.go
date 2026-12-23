@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/mlkem"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
@@ -39,10 +40,10 @@ import (
 	"golang.org/x/exp/slog"
 )
 
-var version = "v1.8.0"
+var version = "v1.8.5"
 
 //	@title			NetMaker
-//	@version		1.8.0
+//	@version		1.8.5
 //	@description	NetMaker API Docs
 //	@tag.name	    APIUsage
 //	@tag.description.markdown
@@ -148,10 +149,10 @@ func initialize() { // Client Mode Prereq Check
 	// Only run migrations on master pod to avoid conflicts in HA setup
 	if servercfg.IsMasterPod() {
 		err = migrate.ToSQLSchema()
-		if errors.Is(err, migrate.ErrMigrationV170Required) {
+		if errors.Is(err, migrate.ErrMigrationV180Required) {
 			logger.FatalLog(
-				"Only v1.7.0 can upgrade directly to v1.8.0.\n" +
-					"Upgrade your Netmaker server first to v1.7.0 before upgrading to v1.8.0",
+				"Only v1.8.0 can upgrade directly to v1.8.5.\n" +
+					"Upgrade your Netmaker server first to v1.8.0 before upgrading to v1.8.5",
 			)
 		} else if err != nil {
 			logger.FatalLog("schema migration failed: ", err.Error())
@@ -179,6 +180,11 @@ func initialize() { // Client Mode Prereq Check
 		err = setMqKeys()
 		if err != nil {
 			logger.Log(0, "error setting mq keys: ", err.Error())
+		}
+
+		err = setMLKEMKey()
+		if err != nil {
+			logger.Log(0, "error setting ML-KEM key: ", err.Error())
 		}
 
 	} else {
@@ -302,7 +308,10 @@ func runMessageQueue(wg *sync.WaitGroup, ctx context.Context) {
 					err.Error(),
 				)
 			}
-			if err := logic.DeleteNode(ctx, node, true); err != nil {
+			// scoped to the node's tenant, so that its metrics, and the
+			// cached metrics of its peers, are cleaned up.
+			nodeCtx := scope.WithContext(ctx, scope.TenantScope, node.TenantID)
+			if err := logic.DeleteNode(nodeCtx, node, true); err != nil {
 				slog.Error(
 					"error deleting expired node",
 					"nodeid",
@@ -430,4 +439,26 @@ func setMqKeys() error {
 	}
 
 	return mqPublicKey.Set(ctx)
+}
+
+// setMLKEMKey creates the server's ML-KEM key for hybrid traffic keys on first run.
+func setMLKEMKey() error {
+	ctx := db.WithContext(context.TODO())
+	seed := &schema.Internal{
+		Key: schema.InternalKey_MqMLKEMSeed,
+	}
+	err := seed.Get(ctx)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	if seed.Value != "" {
+		return nil
+	}
+
+	key, err := mlkem.GenerateKey768()
+	if err != nil {
+		return err
+	}
+	seed.Value = base64.StdEncoding.EncodeToString(key.Bytes())
+	return seed.Set(ctx)
 }

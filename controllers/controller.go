@@ -38,7 +38,6 @@ var HttpHandlers = []interface{}{
 	serverHandlers,
 	extClientHandlers,
 	ipHandlers,
-	loggerHandlers,
 	hostHandlers,
 	enrollmentKeyHandlers,
 	apiKeyHandlers,

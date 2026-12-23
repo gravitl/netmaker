@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -972,6 +973,12 @@ func updateUserAccountStatus(w http.ResponseWriter, r *http.Request, disableAcco
 				logic.ReturnErrorResponse(w, r, logic.FormatError(err, "forbidden"))
 				return
 			}
+		default:
+			if _caller.PlatformRoleID != schema.SuperAdminRole && _caller.PlatformRoleID != schema.AdminRole {
+				err = fmt.Errorf("%s cannot %s user with role %s", _caller.PlatformRoleID, action, _user.PlatformRoleID)
+				logic.ReturnErrorResponse(w, r, logic.FormatError(err, "forbidden"))
+				return
+			}
 		}
 	}
 
@@ -1634,12 +1641,23 @@ func createUser(w http.ResponseWriter, r *http.Request) {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "badrequest"))
 		return
 	}
+	if caller.PlatformRoleID != schema.SuperAdminRole && caller.PlatformRoleID != schema.AdminRole {
+		err = errors.New("only admins can create users")
+		slog.Error("error creating new user: ", "caller", caller.Username, "error", err)
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "forbidden"))
+		return
+	}
 	var user schema.User
 	err = json.NewDecoder(r.Body).Decode(&user)
 	if err != nil {
 		logger.Log(0, user.Username, "error decoding request body: ",
 			err.Error())
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "badrequest"))
+		return
+	}
+	// emails are lowercased on creation, so the case may differ
+	if !strings.EqualFold(mux.Vars(r)["username"], user.Username) {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("user in param and request body not matching"), "badrequest"))
 		return
 	}
 	if !servercfg.IsPro {
@@ -1826,9 +1844,15 @@ func updateUser(w http.ResponseWriter, r *http.Request) {
 		selfUpdate = true
 	}
 
-	if !ismaster && !selfUpdate {
-		switch scope.Level(r.Context()) {
-		case scope.OrgScope:
+	if !ismaster && selfUpdate && user.PlatformRoleID != userchange.PlatformRoleID {
+		slog.Error("user cannot change his own role", "caller", caller.Username, "attempted to update user role", username)
+		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("user not allowed to self assign role"), "forbidden"))
+		return
+	}
+
+	switch scope.Level(r.Context()) {
+	case scope.OrgScope:
+		if !ismaster && !selfUpdate {
 			if caller.PlatformRoleID == schema.OrgAdmin && user.PlatformRoleID == schema.OrgOwner {
 				slog.Error("non-org-owner user", "caller", caller.Username, "attempted to update org-owner user", username)
 				logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("cannot update org-owner user"), "forbidden"))
@@ -1858,7 +1882,9 @@ func updateUser(w http.ResponseWriter, r *http.Request) {
 				logic.ReturnErrorResponse(w, r, logic.FormatError(err, "forbidden"))
 				return
 			}
-		case scope.TenantScope:
+		}
+	case scope.TenantScope:
+		if !ismaster && !selfUpdate {
 			if caller.PlatformRoleID == schema.AdminRole && user.PlatformRoleID == schema.SuperAdminRole {
 				slog.Error("non-superadmin user", "caller", caller.Username, "attempted to update superadmin user", username)
 				logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("cannot update superadmin user"), "forbidden"))
@@ -1888,18 +1914,8 @@ func updateUser(w http.ResponseWriter, r *http.Request) {
 				logic.ReturnErrorResponse(w, r, logic.FormatError(err, "forbidden"))
 				return
 			}
-		default:
-			break
 		}
-	}
 
-	if !ismaster && selfUpdate && user.PlatformRoleID != userchange.PlatformRoleID {
-		slog.Error("user cannot change his own role", "caller", caller.Username, "attempted to update user role", username)
-		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("user not allowed to self assign role"), "forbidden"))
-		return
-	}
-
-	if scope.Level(r.Context()) == scope.TenantScope {
 		if !ismaster && selfUpdate {
 			if logic.IsMFAEnforced(r.Context()) && user.IsMFAEnabled && !userchange.IsMFAEnabled {
 				err = errors.New("mfa is enforced, user cannot unset their own mfa")
@@ -1930,14 +1946,6 @@ func updateUser(w http.ResponseWriter, r *http.Request) {
 		if user.AuthType == schema.Inherited && userchange.Password != "" {
 			err = fmt.Errorf("cannot update password for user with inherited auth")
 			logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.BadReq))
-			return
-		}
-	}
-
-	if scope.Level(r.Context()) == scope.OrgScope {
-		if !ismaster && selfUpdate && user.PlatformRoleID != userchange.PlatformRoleID {
-			slog.Error("user cannot change his own role", "caller", caller.Username, "attempted to update user role", username)
-			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("user not allowed to self assign role"), "forbidden"))
 			return
 		}
 	}

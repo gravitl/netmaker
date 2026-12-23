@@ -224,7 +224,13 @@ func (c *ProNodeOrchestratorTestSuite) TestCreateNodeWithEnrollmentKey() {
 
 		node, err := core.GetRepository().NodeOrchestrator().CreateNode(c.ctx, host, network, core.UseKey(key))
 		c.Require().NoError(err)
-		c.Require().Contains(node.Tags, key.Tags[0])
+		_tag := &schema.Tag{NetworkID: network.ID, Name: tag.TagName}
+		c.Require().NoError(_tag.Get(c.ctx))
+		c.Require().NoError((&schema.TagMember{
+			TagID:       _tag.ID,
+			SubjectType: schema.TagMemberSubjectTypeNode,
+			SubjectID:   node.ID,
+		}).Get(c.ctx))
 
 		testutils.DeleteNode(c.T(), c.ctx, node)
 	})

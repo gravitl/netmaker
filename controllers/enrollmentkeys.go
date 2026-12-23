@@ -233,7 +233,7 @@ func regenerateEnrollmentKeyToken(w http.ResponseWriter, r *http.Request) {
 		},
 		TriggeredBy: r.Header.Get("user"),
 		Target: models.Subject{
-			ID:   newKey.Value,
+			ID:   newKey.ID,
 			Name: enrollmentKeyName(newKey),
 			Type: schema.EnrollmentKeySub,
 		},
@@ -277,7 +277,7 @@ func deleteEnrollmentKey(w http.ResponseWriter, r *http.Request) {
 		},
 		TriggeredBy: r.Header.Get("user"),
 		Target: models.Subject{
-			ID:   keyID,
+			ID:   key.ID,
 			Name: enrollmentKeyName(key),
 			Type: schema.EnrollmentKeySub,
 		},
@@ -392,7 +392,7 @@ func createEnrollmentKey(w http.ResponseWriter, r *http.Request) {
 		},
 		TriggeredBy: r.Header.Get("user"),
 		Target: models.Subject{
-			ID:   newKey.Value,
+			ID:   newKey.ID,
 			Name: enrollmentKeyName(newKey),
 			Type: schema.EnrollmentKeySub,
 		},
@@ -457,7 +457,7 @@ func updateEnrollmentKey(w http.ResponseWriter, r *http.Request) {
 		},
 		TriggeredBy: r.Header.Get("user"),
 		Target: models.Subject{
-			ID:   newKey.Value,
+			ID:   newKey.ID,
 			Name: enrollmentKeyName(newKey),
 			Type: schema.EnrollmentKeySub,
 		},
@@ -533,7 +533,7 @@ func handleHostRegister(w http.ResponseWriter, r *http.Request) {
 	if newHost.HostPass == "" {
 		err = errors.New("host pass is required")
 		logger.Log(0, "error registering host:", err.Error())
-		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "internal"))
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "badrequest"))
 		return
 	}
 
@@ -616,6 +616,7 @@ func handleHostRegister(w http.ResponseWriter, r *http.Request) {
 	ctx := scope.WithContext(db.WithContext(context.Background()), scope.TenantScope, host.TenantID)
 	server := logic.GetServerInfo(ctx)
 	server.TrafficKey = trafficKey
+	server.MLKEMKey = logic.RetrieveMLKEMPublicKey()
 	responseHost := *host
 	responseHost.HostPass = "" // do not return stored bcrypt hash to the client
 	response := models.RegisterResponse{
@@ -640,7 +641,7 @@ func enrollmentKeyName(key *schema.EnrollmentKey) string {
 		return key.Name
 	}
 	if key != nil {
-		return key.Value
+		return key.ID
 	}
 	return ""
 }

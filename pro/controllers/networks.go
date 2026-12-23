@@ -37,6 +37,9 @@ func getNetworkGraph(w http.ResponseWriter, r *http.Request) {
 	// return all the nodes in JSON/API format
 	apiNodes := logic.GetAllNodesAPIWithLocation(networkNodes[:])
 	logic.SortApiNodes(apiNodes[:])
+	for i := range apiNodes {
+		apiNodes[i].StaticNode.PrivateKey = ""
+	}
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(apiNodes)
 }

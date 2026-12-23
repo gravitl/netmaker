@@ -92,6 +92,7 @@ func EventWatcher() {
 				continue
 			}
 		}
+		e = redactEvent(e)
 		sourceJson, _ := json.Marshal(e.Source)
 		dstJson, _ := json.Marshal(e.Target)
 		diff, _ := json.Marshal(e.Diff)

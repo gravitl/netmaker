@@ -81,9 +81,6 @@ func SetupMQTT(fatal bool) {
 		// Worker pods can still publish messages but won't process incoming ones
 		serverName := servercfg.GetServer()
 		if servercfg.IsMasterPod() {
-			if token := client.Subscribe(fmt.Sprintf("update/%s/#", serverName), 0, mqtt.MessageHandler(UpdateNode)); token.WaitTimeout(MQ_TIMEOUT*time.Second) && token.Error() != nil {
-				logger.Log(0, "node update subscription failed")
-			}
 			if token := client.Subscribe(fmt.Sprintf("host/serverupdate/%s/#", serverName), 0, mqtt.MessageHandler(UpdateHost)); token.WaitTimeout(MQ_TIMEOUT*time.Second) && token.Error() != nil {
 				logger.Log(0, "host update subscription failed")
 			}

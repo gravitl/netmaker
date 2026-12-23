@@ -19,21 +19,17 @@ const (
 	ZOMBIE_TIMEOUT = 6
 	// ZOMBIE_DELETE_TIME - timeout in minutes for zombie node deletion
 	ZOMBIE_DELETE_TIME = 10
+	// ZOMBIE_TENANT_CHECK_INTERVAL - interval in hours for picking up new and deleted tenants
+	ZOMBIE_TENANT_CHECK_INTERVAL = 1
 )
 
 var (
-	// zombieChans and hostZombieChans map tenant ID -> that tenant's zombie-candidate channel.
-	zombieChans     sync.Map
-	hostZombieChans sync.Map
+	// zombieChans maps tenant ID -> that tenant's zombie-candidate channel.
+	zombieChans sync.Map
 )
 
 func zombieChan(tenantID string) chan uuid.UUID {
 	ch, _ := zombieChans.LoadOrStore(tenantID, make(chan uuid.UUID, 10))
-	return ch.(chan uuid.UUID)
-}
-
-func hostZombieChan(tenantID string) chan uuid.UUID {
-	ch, _ := hostZombieChans.LoadOrStore(tenantID, make(chan uuid.UUID, 10))
 	return ch.(chan uuid.UUID)
 }
 
@@ -59,49 +55,51 @@ func CheckZombies(ctx context.Context, _node *schema.Node) {
 	}
 }
 
-// checkForZombieHosts - checks if new host has the same macAddress as an existing host
-// if true, existing host is added to host zombie collection
-func checkForZombieHosts(ctx context.Context, h *schema.Host) {
-	hosts, err := (&schema.Host{}).ListAll(db.WithContext(ctx))
-	if err != nil {
-		logger.Log(3, "error retrieving all hosts", err.Error())
-	}
-	hostZombies := hostZombieChan(scope.ID(ctx))
-	for _, existing := range hosts {
-		if existing.ID == h.ID {
-			//probably an unnecessary check as new host should not be in database yet, but just in case
-			//skip self
-			continue
+// ManageZombies - runs a zombie-management worker for each tenant. Every hour it starts
+// workers for new tenants and stops those of deleted ones.
+func ManageZombies(ctx context.Context) {
+	logger.Log(2, "Zombie management started")
+	// tenant ID -> cancel func of that tenant's worker
+	workers := make(map[string]context.CancelFunc)
+	syncWorkers := func() {
+		tenants, err := (&schema.Tenant{}).List(db.WithContext(ctx))
+		if err != nil {
+			logger.Log(1, "failed to list tenants for zombie management", err.Error())
+			return
 		}
-		if existing.MacAddress.String() == h.MacAddress.String() {
-			//add to hostZombies
-			hostZombies <- existing.ID
-			//add all nodes belonging to host to zombile list
-			for _, node := range existing.Nodes {
-				id, err := uuid.Parse(node)
-				if err != nil {
-					logger.Log(3, "error parsing uuid from host.Nodes", err.Error())
-					continue
-				}
-				hostZombies <- id
+		current := make(map[string]struct{}, len(tenants))
+		for _, tenant := range tenants {
+			current[tenant.ID] = struct{}{}
+			if _, ok := workers[tenant.ID]; ok {
+				continue
+			}
+			workerCtx, cancel := context.WithCancel(db.WithContext(ctx))
+			workers[tenant.ID] = cancel
+			go manageTenantZombies(scope.WithContext(workerCtx, scope.TenantScope, tenant.ID))
+		}
+		for tenantID, cancel := range workers {
+			if _, ok := current[tenantID]; !ok {
+				logger.Log(1, "stopping zombie management for deleted tenant", tenantID)
+				cancel()
+				delete(workers, tenantID)
+				zombieChans.Delete(tenantID)
 			}
 		}
 	}
-}
 
-// ManageZombies - lists tenants and starts a per-tenant zombie-management worker for each.
-func ManageZombies(ctx context.Context) {
-	logger.Log(2, "Zombie management started")
-	tenants, err := (&schema.Tenant{}).List(db.WithContext(ctx))
-	if err != nil {
-		logger.Log(1, "failed to list tenants for zombie management", err.Error())
+	syncWorkers()
+	ticker := time.NewTicker(time.Hour * ZOMBIE_TENANT_CHECK_INTERVAL)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			// DeleteNodesCh is left open: other goroutines may still be sending on it,
+			// and a send on a closed channel panics.
+			return
+		case <-ticker.C:
+			syncWorkers()
+		}
 	}
-	for _, tenant := range tenants {
-		tenantCtx := scope.WithContext(db.WithContext(ctx), scope.TenantScope, tenant.ID)
-		go manageTenantZombies(tenantCtx)
-	}
-	<-ctx.Done()
-	close(DeleteNodesCh)
 }
 
 // manageTenantZombies - goroutine which adds/removes/deletes nodes from a single tenant's
@@ -109,8 +107,7 @@ func ManageZombies(ctx context.Context) {
 func manageTenantZombies(ctx context.Context) {
 	tenantID := scope.ID(ctx)
 	zombieCh := zombieChan(tenantID)
-	hostZombieCh := hostZombieChan(tenantID)
-	var zombies, hostZombies []uuid.UUID
+	var zombies []uuid.UUID
 
 	go initializeZombies(ctx)
 	go checkPendingRemovalNodes(ctx)
@@ -124,8 +121,6 @@ func manageTenantZombies(ctx context.Context) {
 			return
 		case id := <-zombieCh:
 			zombies = append(zombies, id)
-		case id := <-hostZombieCh:
-			hostZombies = append(hostZombies, id)
 		case <-ticker.C: // run this check 4 times a day
 			logger.Log(3, "checking for zombie nodes", "tenant", tenantID)
 			cleanupOrphanedNodes(ctx)
@@ -151,31 +146,12 @@ func manageTenantZombies(ctx context.Context) {
 					}
 				}
 			}
-			if len(hostZombies) > 0 {
-				logger.Log(3, "checking host zombies")
-				for i := len(hostZombies) - 1; i >= 0; i-- {
-					host := &schema.Host{ID: hostZombies[i]}
-					err := host.Get(ctx)
-					if err != nil {
-						logger.Log(1, "error retrieving zombie host", err.Error())
-						logger.Log(1, "deleting ", host.ID.String(), " from zombie list")
-						hostZombies = append(hostZombies[:i], hostZombies[i+1:]...)
-						continue
-					}
-					if len(host.Nodes) == 0 {
-						if err := RemoveHost(ctx, host, true); err != nil {
-							logger.Log(0, "error deleting zombie host", host.ID.String(), err.Error())
-						}
-						hostZombies = append(hostZombies[:i], hostZombies[i+1:]...)
-					}
-				}
-			}
 
 		}
 	}
 }
 
-// cleanupOrphanedNodes removes nodes whose host_id references a missing host record.
+// cleanupOrphanedNodes removes nodes whose host or network no longer exists.
 func cleanupOrphanedNodes(ctx context.Context) {
 	nodes, err := GetAllNodes(ctx)
 	if err != nil {
@@ -196,8 +172,19 @@ func cleanupOrphanedNodes(ctx context.Context) {
 			logger.Log(0, "orphaned node found (no host record), deleting", node.ID.String())
 			if err := DeleteNode(ctx, &node, true); err != nil {
 				logger.Log(0, "error deleting orphaned node", node.ID.String(), err.Error())
+			}
+			continue
+		}
+		// the network name is only blank if the network record is missing: a node
+		// that fails to convert has no ID either.
+		if node.ID != uuid.Nil && node.Network == "" {
+			logger.Log(0, "orphaned node found (no network record), deleting", node.ID.String())
+			if err := DeleteNode(ctx, &node, true); err != nil {
+				logger.Log(0, "error deleting orphaned node", node.ID.String(), err.Error())
 				continue
 			}
+			// the host still exists, it and its peers have to be told.
+			DeleteNodesCh <- &node
 		}
 	}
 }

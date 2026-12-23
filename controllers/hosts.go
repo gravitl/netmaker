@@ -2,12 +2,14 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,6 +30,70 @@ import (
 	"golang.org/x/exp/slog"
 	"gorm.io/gorm"
 )
+
+const (
+	pqcSignalRateLimitMax = 60
+	pqcSignalRateMapMax   = 4096
+	pqcSignalPayloadMax   = 16 << 10
+)
+
+var (
+	pqcSignalRateMu sync.Mutex
+	pqcSignalRates  = map[string][]time.Time{}
+)
+
+// allowPQCSignal enforces a simple in-memory per from→to host rate limit
+// for PQC signals (max 60 per minute).
+func allowPQCSignal(fromHostID, toHostID string) bool {
+	key := fromHostID + "->" + toHostID
+	now := time.Now()
+	windowStart := now.Add(-time.Minute)
+
+	pqcSignalRateMu.Lock()
+	defer pqcSignalRateMu.Unlock()
+
+	evictExpiredPQCSignalRatesLocked(windowStart)
+
+	times := pqcSignalRates[key]
+	filtered := make([]time.Time, 0, len(times))
+	for _, t := range times {
+		if t.After(windowStart) {
+			filtered = append(filtered, t)
+		}
+	}
+	if len(filtered) == 0 {
+		delete(pqcSignalRates, key)
+	} else {
+		pqcSignalRates[key] = filtered
+	}
+	if len(filtered) >= pqcSignalRateLimitMax {
+		return false
+	}
+	pqcSignalRates[key] = append(filtered, now)
+	if len(pqcSignalRates) > pqcSignalRateMapMax {
+		evictExpiredPQCSignalRatesLocked(windowStart)
+	}
+	return true
+}
+
+// evictExpiredPQCSignalRatesLocked drops keys whose newest timestamp is outside
+// the one-minute window. Caller must hold pqcSignalRateMu.
+func evictExpiredPQCSignalRatesLocked(windowStart time.Time) {
+	for k, times := range pqcSignalRates {
+		if len(times) == 0 || !times[len(times)-1].After(windowStart) {
+			delete(pqcSignalRates, k)
+		}
+	}
+}
+
+func isPQCSignalAction(action models.SignalAction) bool {
+	switch action {
+	case models.PQCInvalidate, models.PQCExchange:
+		return true
+	default:
+		return false
+	}
+}
 
 func hostHandlers(r *mux.Router) {
 	r.HandleFunc("/api/hosts", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(getHosts)))).
@@ -76,6 +142,8 @@ func hostHandlers(r *mux.Router) {
 	r.HandleFunc("/api/v1/host/{hostid}/posture_status/ui", middleware.Scope(scope.TenantScope, middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(getHostPostureStatus))))).
 		Methods(http.MethodGet)
 	r.HandleFunc("/api/v1/pending_hosts", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(getPendingHosts)))).
+		Methods(http.MethodGet).Queries("network", "{network}")
+	r.HandleFunc("/api/v2/pending_hosts", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(listPendingHostsPaginated)))).
 		Methods(http.MethodGet).Queries("network", "{network}")
 	r.HandleFunc("/api/v1/pending_hosts/approve/{id}", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(approvePendingHost)))).
 		Methods(http.MethodPost).Queries("network", "{network}")
@@ -221,6 +289,7 @@ func getHosts(w http.ResponseWriter, r *http.Request) {
 // @Security    oauth
 // @Produce     json
 // @Param       os query []string false "Filter by OS" Enums(windows, linux, darwin)
+// @Param       version query []string false "Filter by device (netclient) version (repeatable)" collectionFormat(multi)
 // @Param       q query string false "Search across fields"
 // @Param       not_in_network query []string false "Exclude hosts that have a node in this network (repeatable)"
 // @Param       exclude_owned query bool false "Exclude user-owned devices (hosts registered via the desktop/device flow)"
@@ -232,6 +301,11 @@ func listHosts(w http.ResponseWriter, r *http.Request) {
 	var osFilters []interface{}
 	for _, filter := range r.URL.Query()["os"] {
 		osFilters = append(osFilters, filter)
+	}
+
+	var versionFilters []interface{}
+	for _, filter := range r.URL.Query()["version"] {
+		versionFilters = append(versionFilters, filter)
 	}
 
 	q := r.URL.Query().Get("q")
@@ -264,7 +338,8 @@ func listHosts(w http.ResponseWriter, r *http.Request) {
 	currentHosts, err := (&schema.Host{}).ListAll(
 		r.Context(),
 		dbtypes.WithFilter("os", osFilters...),
-		dbtypes.WithSearchQuery(q, "id", "name", "public_key", expr.ByteaField("endpoint_ip"), expr.ByteaField("endpoint_ipv6")),
+		dbtypes.WithFilter("version", versionFilters...),
+		dbtypes.WithSearchQuery(q, "id", "name", "public_key", "version", expr.ByteaField("endpoint_ip"), expr.ByteaField("endpoint_ipv6")),
 		schema.ExcludeHostsInNetworks(r.Context(), notInNetworkIDs...),
 		dbtypes.WithFilter("owner_username", ownerFilters...),
 		dbtypes.InAscOrder("name"),
@@ -285,7 +360,8 @@ func listHosts(w http.ResponseWriter, r *http.Request) {
 	total, err := (&schema.Host{}).Count(
 		r.Context(),
 		dbtypes.WithFilter("os", osFilters...),
-		dbtypes.WithSearchQuery(q, "id", "name", "public_key", expr.ByteaField("endpoint_ip"), expr.ByteaField("endpoint_ipv6")),
+		dbtypes.WithFilter("version", versionFilters...),
+		dbtypes.WithSearchQuery(q, "id", "name", "public_key", "version", expr.ByteaField("endpoint_ip"), expr.ByteaField("endpoint_ipv6")),
 		schema.ExcludeHostsInNetworks(r.Context(), notInNetworkIDs...),
 		dbtypes.WithFilter("owner_username", ownerFilters...),
 	)
@@ -299,12 +375,22 @@ func listHosts(w http.ResponseWriter, r *http.Request) {
 		totalPages = 1
 	}
 
+	filters := make(map[string][]string)
+	for _, field := range []string{"os", "version"} {
+		filters[field], err = (&schema.Host{}).ListDistinct(r.Context(), field)
+		if err != nil {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
+			return
+		}
+	}
+
 	response := models.PaginatedResponse{
 		Data:       apiHosts,
 		Page:       page,
 		PerPage:    pageSize,
 		Total:      total,
 		TotalPages: totalPages,
+		Metadata:   &models.Metadata{Filters: filters},
 	}
 
 	logic.ReturnSuccessResponseWithJson(w, r, response, "fetched hosts")
@@ -360,15 +446,49 @@ func pull(w http.ResponseWriter, r *http.Request) {
 	resetFailovered := r.URL.Query().Get("reset_failovered") == "true"
 	refresh := r.URL.Query().Get("refresh") == "true"
 	if resetFailovered {
+		peerHostIDs := make([]uuid.UUID, 0)
+		seenPeerHosts := map[uuid.UUID]struct{}{}
+		peerIDs := make([]string, 0)
 		for _, nodeID := range host.Nodes {
 			node, err := logic.GetNodeByID(nodeID)
 			if err != nil {
 				continue
 			}
-			logic.ResetAutoRelayedPeer(r.Context(), &node)
+			for peerID := range node.AutoRelayedPeers {
+				peerIDs = append(peerIDs, peerID)
+			}
+			affectedHostIDs, _ := logic.ResetAutoRelayedPeer(r.Context(), &node)
+			for _, hid := range affectedHostIDs {
+				if hid == uuid.Nil || hid == host.ID {
+					continue
+				}
+				if _, ok := seenPeerHosts[hid]; ok {
+					continue
+				}
+				seenPeerHosts[hid] = struct{}{}
+				peerHostIDs = append(peerHostIDs, hid)
+			}
+		}
+		peersByID, err := logic.GetNodesByIDs(r.Context(), peerIDs)
+		if err == nil {
+			for _, peer := range peersByID {
+				if peer.HostID == uuid.Nil || peer.HostID == host.ID {
+					continue
+				}
+				if _, ok := seenPeerHosts[peer.HostID]; ok {
+					continue
+				}
+				seenPeerHosts[peer.HostID] = struct{}{}
+				peerHostIDs = append(peerHostIDs, peer.HostID)
+			}
 		}
 		ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
-		go mq.PublishPeerUpdate(ctx, false)
+		go func() {
+			_ = mq.PublishPeerUpdateToHostForAutoRelay(ctx, true, host.ID)
+			if len(peerHostIDs) > 0 {
+				_ = mq.PublishPeerUpdateToHostsForAutoRelay(ctx, host.ID, peerHostIDs...)
+			}
+		}()
 	}
 
 	hPU, ok := logic.GetCachedHostPeerUpdate(r.Context(), hostID.String())
@@ -410,7 +530,9 @@ func pull(w http.ResponseWriter, r *http.Request) {
 		GwNodes:                 hPU.GwNodes,
 		AddressIdentityMap:      hPU.AddressIdentityMap,
 		SshAuthorizedIdentities: hPU.SshAuthorizedIdentities,
+		ClearAutoRelayThrottle:  resetFailovered,
 	}
+	response.ServerConfig.MLKEMKey = logic.RetrieveMLKEMPublicKey()
 
 	logger.Log(1, hostIDStr, host.Name, "completed a pull")
 	w.WriteHeader(http.StatusOK)
@@ -478,6 +600,17 @@ func updateHost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	newHost := newHostData.ConvertAPIHostToNMHost(currHost)
+
+	if newHost.EnablePQC && !logic.HostSupportsPQC(currHost.Version) {
+		if !currHost.EnablePQC {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(
+				fmt.Errorf("Post-Quantum Protection requires netclient %s or later", logic.MinPQCVersion),
+				logic.BadReq,
+			))
+			return
+		}
+		newHost.EnablePQC = false
+	}
 
 	if logic.IsUserOwnedHost(currHost) && newHost.IsDefault && !currHost.IsDefault {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(
@@ -621,6 +754,15 @@ func hostUpdateFallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.Info("recieved host update", "name", hostUpdate.Host.Name, "id", hostUpdate.Host.ID, "action", hostUpdate.Action)
+	if err := logic.SaveMLKEMCiphertext(r.Context(), currentHost, hostUpdate.MLKEMCiphertext); err != nil {
+		slog.Error("failed to save ML-KEM ciphertext", "host", currentHost.Name, "error", err)
+		errType := logic.Internal
+		if errors.Is(err, logic.ErrInvalidMLKEMCiphertext) {
+			errType = logic.BadReq
+		}
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, errType))
+		return
+	}
 	// node, egress and signal identifiers come from the request body, so they
 	// must be bound to the authenticated host before acting on them.
 	switch hostUpdate.Action {
@@ -649,6 +791,20 @@ func hostUpdateFallback(w http.ResponseWriter, r *http.Request) {
 		if _, errResp := bindSignalToHost(r, currentHost, &hostUpdate.Signal); errResp != nil {
 			logic.ReturnErrorResponse(w, r, *errResp)
 			return
+		}
+		if isPQCSignalAction(hostUpdate.Signal.Action) {
+			if hostUpdate.Signal.Payload == "" {
+				logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal payload is required"), logic.BadReq))
+				return
+			}
+			if len(hostUpdate.Signal.Payload) > pqcSignalPayloadMax {
+				logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal payload is too large"), logic.BadReq))
+				return
+			}
+			if !allowPQCSignal(currentHost.ID.String(), hostUpdate.Signal.ToHostID) {
+				logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal rate limit exceeded"), logic.BadReq))
+				return
+			}
 		}
 	}
 	switch hostUpdate.Action {
@@ -805,7 +961,13 @@ func hostUpdateFallback(w http.ResponseWriter, r *http.Request) {
 		}
 	}(ctx)
 
-	logic.ReturnSuccessResponse(w, r, "updated host data")
+	response := models.HostUpdateResponse{Host: *currentHost}
+	response.Host.HostPass = "" // do not return stored bcrypt hash to the client
+	if len(currentHost.MLKEMCiphertext) > 0 {
+		sum := sha256.Sum256(currentHost.MLKEMCiphertext)
+		response.MLKEMCiphertextSHA256 = sum[:]
+	}
+	logic.ReturnSuccessResponseWithJson(w, r, response, "updated host data")
 }
 
 func ensureHostOwnsNode(r *http.Request, host *schema.Host, nodeID string) (models.Node, *models.ErrorResponse) {
@@ -1500,6 +1662,16 @@ func signalPeer(w http.ResponseWriter, r *http.Request) {
 		logic.ReturnErrorResponse(w, r, *errResp)
 		return
 	}
+	if isPQCSignalAction(signal.Action) {
+		if signal.Payload == "" {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal payload is required"), logic.BadReq))
+			return
+		}
+		if len(signal.Payload) > pqcSignalPayloadMax {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal payload is too large"), logic.BadReq))
+			return
+		}
+	}
 	toNode, err := logic.GetNodeByID(signal.ToNodeID)
 	if err != nil || toNode.Network != fromNode.Network || toNode.HostID.String() != signal.ToHostID {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("peer node is not reachable from the signalling node"), logic.Forbidden))
@@ -1536,6 +1708,12 @@ func signalPeer(w http.ResponseWriter, r *http.Request) {
 			logic.FormatError(errors.New("failed to signal, peer not found"), "badrequest"),
 		)
 		return
+	}
+	if isPQCSignalAction(signal.Action) {
+		if !allowPQCSignal(currentHost.ID.String(), peerHost.ID.String()) {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("pqc signal rate limit exceeded"), logic.BadReq))
+			return
+		}
 	}
 	err = mq.HostUpdate(&models.HostUpdate{
 		Action: models.SignalHost,
@@ -1997,6 +2175,71 @@ func getPendingHosts(w http.ResponseWriter, r *http.Request) {
 	}
 	logger.Log(2, r.Header.Get("user"), "fetched all hosts")
 	logic.ReturnSuccessResponseWithJson(w, r, visible, "returned pending hosts in "+netID)
+}
+
+// @Summary     List pending hosts in a network (paginated)
+// @Router      /api/v2/pending_hosts [get]
+// @Tags        Hosts
+// @Security    oauth
+// @Produce     json
+// @Param       network query string true "Network ID"
+// @Param       q query string false "Search across host name and owner"
+// @Param       page query int false "Page number"
+// @Param       per_page query int false "Items per page"
+// @Success     200 {object} models.PaginatedResponse
+// @Failure     400 {object} models.ErrorResponse
+func listPendingHostsPaginated(w http.ResponseWriter, r *http.Request) {
+	netID := r.URL.Query().Get("network")
+	if netID == "" {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network id param is missing"), logic.BadReq))
+		return
+	}
+
+	err := (&schema.Network{Name: netID}).Get(r.Context())
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network not found"), logic.BadReq))
+			return
+		}
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
+		return
+	}
+
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	page = max(page, 1)
+	perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+	if perPage < 1 || perPage > 100 {
+		perPage = 10
+	}
+
+	search := dbtypes.WithSearchQuery(r.URL.Query().Get("q"), "pending_hosts.hostname", "h.name", "h.owner_username")
+
+	pendingHosts, err := (&schema.PendingHost{Network: netID}).ListByNetwork(
+		r.Context(),
+		search,
+		dbtypes.InDescOrder("pending_hosts.requested_at"),
+		dbtypes.WithPagination(page, perPage),
+	)
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
+		return
+	}
+
+	total, err := (&schema.PendingHost{Network: netID}).CountByNetwork(r.Context(), search)
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
+		return
+	}
+
+	resp := models.PaginatedResponse{
+		Data:       pendingHosts,
+		Page:       page,
+		PerPage:    perPage,
+		Total:      total,
+		TotalPages: max(1, (total+perPage-1)/perPage),
+	}
+
+	logic.ReturnSuccessResponseWithJson(w, r, resp, "returned pending hosts in "+netID)
 }
 
 // @Summary     Approve pending host in a network

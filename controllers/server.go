@@ -30,13 +30,7 @@ var cpuProfileLog *os.File
 
 func serverHandlers(r *mux.Router) {
 	// r.HandleFunc("/api/server/addnetwork/{network}", middleware.Scope(scope.TenantScope, securityCheckServer(true, http.HandlerFunc(addNetwork)))).Methods(http.MethodPost)
-	r.HandleFunc(
-		"/api/server/health",
-		func(resp http.ResponseWriter, req *http.Request) {
-			resp.WriteHeader(http.StatusOK)
-			resp.Write([]byte("Server is up and running!!"))
-		},
-	).Methods(http.MethodGet)
+	r.HandleFunc("/api/server/health", health).Methods(http.MethodGet)
 	r.HandleFunc("/api/server/getconfig", middleware.Scope(scope.TenantScope, allowUsers(http.HandlerFunc(getConfig)))).
 		Methods(http.MethodGet)
 	r.HandleFunc("/api/server/settings", middleware.Scope(scope.TenantScope, allowUsers(http.HandlerFunc(getSettings)))).
@@ -68,17 +62,39 @@ func cpuProfile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 }
+
+// @Summary     Write a memory profile snapshot
+// @Router      /api/server/mem_profile [post]
+// @Tags        Server
+// @Security    oauth
+// @Success     200 {string} string "Memory profile written"
 func memProfile(w http.ResponseWriter, r *http.Request) {
 	os.Remove("/root/data/mem.prof")
 	logic.StartMemProfiling()
 }
 
+// @Summary     Get current server usage limits
+// @Router      /api/server/usage [get]
+// @Tags        Server
+// @Security    oauth
+// @Produce     json
+// @Success     200 {object} models.SuccessResponse
 func getUsage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(models.SuccessResponse{
 		Code:     http.StatusOK,
 		Response: logic.GetCurrentServerUsage(r.Context()),
 	})
+}
+
+// @Summary     Health check
+// @Router      /api/server/health [get]
+// @Tags        Server
+// @Produce     plain
+// @Success     200 {string} string "Server is up and running!!"
+func health(resp http.ResponseWriter, req *http.Request) {
+	resp.WriteHeader(http.StatusOK)
+	resp.Write([]byte("Server is up and running!!"))
 }
 
 // @Summary     Get the server status
@@ -168,7 +184,8 @@ func allowUsers(next http.Handler) http.HandlerFunc {
 		} else {
 			authToken = tokenSplit[1]
 		}
-		user, _, _, err := logic.VerifyUserToken(r.Context(), authToken)
+		// pre-MFA tokens are accepted so that clients can tell if MFA is enforced.
+		user, _, _, err := logic.VerifyUserToken(r.Context(), authToken, true)
 		if err != nil || user == "" {
 			if err != nil {
 				logger.Log(4, "unauthorized:", err.Error())
@@ -354,10 +371,13 @@ func reInit(ctx context.Context, curr, new models.ServerSettings, force bool) {
 	// On NetclientAutoUpdate disable, forced or not, disable AutoUpdate for all hosts.
 	// On force ManageSSH enable, enable ManageSSH for all hosts.
 	// On ManageSSH disable, forced or not, disable ManageSSH for all hosts.
-	if force || !new.EnableFlowLogs || !new.NetclientAutoUpdate || !new.ManageSSH {
+	// On force EnablePQC enable, enable EnablePQC for hosts that support it.
+	// On EnablePQC disable, forced or not, disable EnablePQC for all hosts.
+	if force || !new.EnableFlowLogs || !new.NetclientAutoUpdate || !new.ManageSSH || !new.EnablePQC {
 		if curr.NetclientAutoUpdate != new.NetclientAutoUpdate ||
 			curr.EnableFlowLogs != new.EnableFlowLogs ||
-			curr.ManageSSH != new.ManageSSH {
+			curr.ManageSSH != new.ManageSSH ||
+			curr.EnablePQC != new.EnablePQC {
 			hosts, _ := (&schema.Host{}).ListAll(ctx)
 			for _, host := range hosts {
 				if curr.NetclientAutoUpdate != new.NetclientAutoUpdate {
@@ -368,6 +388,13 @@ func reInit(ctx context.Context, curr, new models.ServerSettings, force bool) {
 				}
 				if curr.ManageSSH != new.ManageSSH {
 					host.ManageSSH = new.ManageSSH
+				}
+				if curr.EnablePQC != new.EnablePQC {
+					if new.EnablePQC {
+						host.EnablePQC = logic.HostSupportsPQC(host.Version)
+					} else {
+						host.EnablePQC = false
+					}
 				}
 				_ = host.Upsert(ctx)
 				_ = mq.HostUpdate(&models.HostUpdate{
@@ -425,6 +452,7 @@ func identifySettingsUpdateAction(old, new models.ServerSettings) schema.Action 
 		old.RacRestrictToSingleNetwork != new.RacRestrictToSingleNetwork ||
 		old.ManageDNS != new.ManageDNS ||
 		old.ManageSSH != new.ManageSSH ||
+		old.EnablePQC != new.EnablePQC ||
 		old.DefaultDomain != new.DefaultDomain ||
 		old.EndpointDetection != new.EndpointDetection {
 		return schema.UpdateClientSettings

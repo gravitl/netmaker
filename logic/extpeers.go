@@ -46,7 +46,7 @@ func GetEgressRangesOnNetwork(ctx context.Context, client *models.ExtClient) ([]
 	eli, _ := (&schema.Egress{Network: client.Network}).ListByNetwork(ctx)
 	staticNode := models.ConvertToStaticNode(*client)
 	userPolicies := ListNetworkAccessUserPolicies(ctx, schema.NetworkID(client.Network))
-	defaultUserPolicy, _ := GetDefaultPolicy(ctx, schema.NetworkID(client.Network), models.UserPolicy)
+	defaultUserPolicy, _ := GetDefaultPolicy(ctx, schema.NetworkID(client.Network), schema.UserPolicy)
 
 	for _, eI := range eli {
 		if !eI.Status {
@@ -132,7 +132,20 @@ func UniqueIPNetStrList(ipnets []string) []string {
 // violations and its references in acl policies.
 func DeleteExtClient(ctx context.Context, extClient models.ExtClient) error {
 	_extClient := &schema.Extclient{ID: extClient.ID}
+	// fetch the extclient first, to delete its tag members once it is deleted.
+	if err := _extClient.Get(ctx); err != nil {
+		return err
+	}
 	if err := _extClient.Delete(ctx); err != nil {
+		return err
+	}
+	err := (&schema.TagMember{
+		SubjectType: schema.TagMemberSubjectTypeExtclient,
+		SubjectID:   _extClient.ID,
+		TenantID:    _extClient.TenantID,
+		NetworkID:   _extClient.NetworkID,
+	}).DeleteBySubject(ctx)
+	if err != nil {
 		return err
 	}
 	if err := _extClient.DeleteViolations(ctx); err != nil {
@@ -198,6 +211,49 @@ a. check against each user node, if allowed add rule
 // GetNetworkExtClients - gets the ext clients of given network
 func GetNetworkExtClients(ctx context.Context, network string) ([]models.ExtClient, error) {
 	_extclients, err := (&schema.Extclient{Network: &schema.Network{Name: network}}).ListByNetwork(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(_extclients) == 0 {
+		return []models.ExtClient{}, nil
+	}
+
+	extclients := make([]models.ExtClient, 0, len(_extclients))
+	withTags := WithTagMembers(ctx, schema.TagMemberSubjectTypeExtclient, _extclients[0].NetworkID)
+	for i := range _extclients {
+		extclients = append(extclients, *ConvertSchemaExtclientToModelsExtClientWithContext(ctx, &_extclients[i], SkipViolations(), withTags))
+	}
+	return extclients, nil
+}
+
+// GetNetworkExtClientsByIDs gets the ext clients on a network that match the
+// given ids or names. Identifiers that match nothing are left out.
+func GetNetworkExtClientsByIDs(ctx context.Context, network string, clientIDs []string) ([]models.ExtClient, error) {
+	var ids, names []string
+	for _, clientID := range clientIDs {
+		if IsExtClientID(clientID) {
+			ids = append(ids, clientID)
+		} else {
+			names = append(names, clientID)
+		}
+	}
+	if len(ids) == 0 && len(names) == 0 {
+		return []models.ExtClient{}, nil
+	}
+
+	table := (&schema.Extclient{}).TableName()
+	byIDsOrNames := func(query *gorm.DB) *gorm.DB {
+		switch {
+		case len(ids) > 0 && len(names) > 0:
+			return query.Where(fmt.Sprintf("(%s.id IN ? OR %s.name IN ?)", table, table), ids, names)
+		case len(ids) > 0:
+			return query.Where(fmt.Sprintf("%s.id IN ?", table), ids)
+		default:
+			return query.Where(fmt.Sprintf("%s.name IN ?", table), names)
+		}
+	}
+
+	_extclients, err := (&schema.Extclient{Network: &schema.Network{Name: network}}).ListByNetwork(ctx, byIDsOrNames)
 	if err != nil {
 		return nil, err
 	}
@@ -323,12 +379,6 @@ func UpdateExtClient(old *models.ExtClient, update *models.CustomExtClient) mode
 	if update.PostDown != nil {
 		new.PostDown = strings.Replace(*update.PostDown, "\r\n", "\n", -1)
 	}
-	// Tags are usually managed via the tags API. Extclient edit payloads often
-	// omit tags (nil); overwriting would drop the client from all tags. Only
-	// apply when the caller explicitly sends a tags map (including {} to clear).
-	if update.Tags != nil {
-		new.Tags = update.Tags.Map()
-	}
 	if update.Location != "" && update.Location != old.Location {
 		new.Location = update.Location
 	}
@@ -352,6 +402,9 @@ func UpdateExtClient(old *models.ExtClient, update *models.CustomExtClient) mode
 	}
 	if update.ClientVersion != "" {
 		new.ClientVersion = update.ClientVersion
+	}
+	if update.EnableStaticPQC != nil {
+		new.EnableStaticPQC = *update.EnableStaticPQC
 	}
 	return new
 }
@@ -386,8 +439,9 @@ func listExtClients(ctx context.Context, options ...dbtypes.Option) ([]models.Ex
 	}
 
 	extclients := make([]models.ExtClient, 0, len(_extclients))
+	withTags := WithTagMembers(ctx, schema.TagMemberSubjectTypeExtclient, "")
 	for i := range _extclients {
-		extclients = append(extclients, *ConvertSchemaExtclientToModelsExtClientWithContext(ctx, &_extclients[i], SkipViolations()))
+		extclients = append(extclients, *ConvertSchemaExtclientToModelsExtClientWithContext(ctx, &_extclients[i], SkipViolations(), withTags))
 	}
 	return extclients, nil
 }
@@ -434,7 +488,7 @@ func GetExtPeers(ctx context.Context, g *PeerGraph, node, peer *models.Node, add
 	if err != nil {
 		return peers, idsAndAddr, egressRoutes, err
 	}
-	defaultDevicePolicy, _ := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), models.DevicePolicy)
+	defaultDevicePolicy, _ := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), schema.DevicePolicy)
 	devicePolicies := prepareDevicePolicies(ctx, ListNetworkAccessDevicePolicies(ctx, schema.NetworkID(node.Network)))
 	for _, extPeer := range extPeers {
 		extPeer := extPeer
@@ -460,6 +514,11 @@ func GetExtPeers(ctx context.Context, g *PeerGraph, node, peer *models.Node, add
 		pubkey, err := wgtypes.ParseKey(extPeer.PublicKey)
 		if err != nil {
 			logger.Log(1, "error parsing ext pub key:", err.Error())
+			continue
+		}
+		psk, err := ExtClientStaticPSKKey(ctx, &extPeer)
+		if err != nil {
+			logger.Log(1, "error opening static PSK for ext client", extPeer.ClientID, err.Error())
 			continue
 		}
 
@@ -500,6 +559,9 @@ func GetExtPeers(ctx context.Context, g *PeerGraph, node, peer *models.Node, add
 			PublicKey:         pubkey,
 			ReplaceAllowedIPs: true,
 			AllowedIPs:        allowedips,
+			// ExtClient PSK ownership is STATIC or NONE. Always set a non-nil
+			// key: real PSK when enabled, zero key to clear when disabled.
+			PresharedKey: psk,
 		}
 		peers = append(peers, peer)
 		peerInfo := models.IDandAddr{
@@ -588,7 +650,7 @@ func extClientEgressAllowed(ctx context.Context, node, extNode models.Node) bool
 		if PeerAllowed(ctx, node, extNode, false) {
 			return true
 		}
-		def, err := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), models.DevicePolicy)
+		def, err := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), schema.DevicePolicy)
 		return err == nil && def.Enabled
 	}
 	ok, _ := IsNodeAllowedToCommunicate(ctx, extNode, node, true)
@@ -600,7 +662,7 @@ func getExtpeerEgressRanges(ctx context.Context, g *PeerGraph, node models.Node)
 	if err != nil {
 		return
 	}
-	defaultDevicePolicy, _ := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), models.DevicePolicy)
+	defaultDevicePolicy, _ := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), schema.DevicePolicy)
 	devicePolicies := prepareDevicePolicies(ctx, ListNetworkAccessDevicePolicies(ctx, schema.NetworkID(node.Network)))
 	for _, extPeer := range extPeers {
 		if len(extPeer.ExtraAllowedIPs) == 0 {
@@ -629,7 +691,7 @@ func getExtpeersExtraRoutes(ctx context.Context, g *PeerGraph, node models.Node)
 	if err != nil {
 		return
 	}
-	defaultDevicePolicy, _ := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), models.DevicePolicy)
+	defaultDevicePolicy, _ := GetDefaultPolicy(ctx, schema.NetworkID(node.Network), schema.DevicePolicy)
 	devicePolicies := prepareDevicePolicies(ctx, ListNetworkAccessDevicePolicies(ctx, schema.NetworkID(node.Network)))
 	for _, extPeer := range extPeers {
 		if len(extPeer.ExtraAllowedIPs) == 0 || !extPeer.Enabled {
@@ -790,6 +852,10 @@ func ConvertSchemaExtclientToModelsExtClientWithContext(ctx context.Context, _ex
 		ClientID:                          _extclient.Name,
 		PrivateKey:                        _extclient.PrivateKey,
 		PublicKey:                         _extclient.PublicKey,
+		EnableStaticPQC:                   _extclient.EnableStaticPQC,
+		StaticPSKEnc:                      _extclient.StaticPSKEnc,
+		StaticPSKVersion:                  _extclient.StaticPSKVersion,
+		StaticPSKUpdatedAt:                _extclient.StaticPSKUpdatedAt,
 		Network:                           _extclient.Network.Name,
 		DNS:                               _extclient.DNS,
 		Address:                           _extclient.Address,
@@ -807,7 +873,7 @@ func ConvertSchemaExtclientToModelsExtClientWithContext(ctx context.Context, _ex
 		RemoteAccessClientID:              _extclient.RemoteAccessClientID,
 		PostUp:                            _extclient.PostUp,
 		PostDown:                          _extclient.PostDown,
-		Tags:                              _extclient.Tags.Data(),
+		Tags:                              cfg.tagsOf(ctx, _extclient.Network, schema.TagMemberSubjectTypeExtclient, _extclient.ID),
 		OS:                                _extclient.OS,
 		OSFamily:                          _extclient.OSFamily,
 		OSVersion:                         _extclient.OSVersion,
@@ -850,6 +916,10 @@ func ConvertModelsExtClientToSchemaExtclient(extclient *models.ExtClient) (*sche
 		Name:                              extclient.ClientID,
 		PrivateKey:                        extclient.PrivateKey,
 		PublicKey:                         extclient.PublicKey,
+		EnableStaticPQC:                   extclient.EnableStaticPQC,
+		StaticPSKEnc:                      extclient.StaticPSKEnc,
+		StaticPSKVersion:                  extclient.StaticPSKVersion,
+		StaticPSKUpdatedAt:                extclient.StaticPSKUpdatedAt,
 		DNS:                               extclient.DNS,
 		Address:                           extclient.Address,
 		Address6:                          extclient.Address6,
@@ -869,7 +939,7 @@ func ConvertModelsExtClientToSchemaExtclient(extclient *models.ExtClient) (*sche
 		PostureCheckLastEvaluatedAt:       extclient.LastEvaluatedAt,
 		DeniedACLs:                        datatypes.NewJSONType(extclient.DeniedACLs),
 		RemoteAccessClientID:              extclient.RemoteAccessClientID,
-		Tags:                              datatypes.NewJSONType(extclient.Tags),
+		Tags:                              datatypes.NewJSONType(extclient.Tags), // dead write: not persisted, tags are in tag_members.
 		OS:                                extclient.OS,
 		OSFamily:                          extclient.OSFamily,
 		OSVersion:                         extclient.OSVersion,

@@ -6,11 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"github.com/gravitl/netmaker/db"
+	"github.com/gravitl/netmaker/db/expr"
+	dbtypes "github.com/gravitl/netmaker/db/types"
 	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/logic"
 	"github.com/gravitl/netmaker/middleware"
@@ -20,12 +24,14 @@ import (
 	"github.com/gravitl/netmaker/scope"
 	"github.com/gravitl/netmaker/servercfg"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func egressHandlers(r *mux.Router) {
 	r.HandleFunc("/api/v1/egress/presets", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(getEgressPresets)))).Methods(http.MethodGet)
 	r.HandleFunc("/api/v1/egress", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(createEgress)))).Methods(http.MethodPost).Queries("network", "{network}")
 	r.HandleFunc("/api/v1/egress", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(listEgress)))).Methods(http.MethodGet).Queries("network", "{network}")
+	r.HandleFunc("/api/v2/egress", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(listEgressPaginated)))).Methods(http.MethodGet).Queries("network", "{network}")
 	r.HandleFunc("/api/v1/egress", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(updateEgress)))).Methods(http.MethodPut).Queries("network", "{network}")
 	r.HandleFunc("/api/v1/egress", middleware.Scope(scope.TenantScope, logic.SecurityCheck(true, http.HandlerFunc(deleteEgress)))).Methods(http.MethodDelete).Queries("network", "{network}")
 }
@@ -127,7 +133,7 @@ func createEgress(w http.ResponseWriter, r *http.Request) {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, "badrequest"))
 		return
 	}
-	if err := logic.EnforceAPIKeyNetworkIfPresent(r.Context(), req.Network, schema.APIKeyPermissionModify); err != nil {
+	if err := logic.EnforceRequestNetwork(r, req.Network); err != nil {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Forbidden))
 		return
 	}
@@ -277,6 +283,130 @@ func listEgress(w http.ResponseWriter, r *http.Request) {
 	logic.ReturnSuccessResponseWithJson(w, r, list, "fetched egress resource list")
 }
 
+// @Summary     List egress resources (paginated)
+// @Router      /api/v2/egress [get]
+// @Tags        Egress
+// @Security    oauth
+// @Produce     json
+// @Param       network query string true "Network ID"
+// @Param       status query []string false "Filter by status" Enums(active, inactive) collectionFormat(multi)
+// @Param       nat query []string false "Filter by NAT mode" Enums(disabled, direct, virtual) collectionFormat(multi)
+// @Param       route_type query []string false "Filter by route type" Enums(site, apps, internet) collectionFormat(multi)
+// @Param       q query string false "Search across name, description, range, virtual range, domains, peer names and tag names"
+// @Param       page query int false "Page number"
+// @Param       per_page query int false "Items per page"
+// @Success     200 {object} models.PaginatedResponse
+// @Failure     400 {object} models.ErrorResponse
+// @Failure     500 {object} models.ErrorResponse
+func listEgressPaginated(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	network := &schema.Network{Name: query.Get("network")}
+	if network.Name == "" {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network is required"), logic.BadReq))
+		return
+	}
+	err := network.Get(r.Context())
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network not found"), logic.BadReq))
+			return
+		}
+		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Internal))
+		return
+	}
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	page = max(page, 1)
+	perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+	if perPage < 1 || perPage > 100 {
+		perPage = 10
+	}
+
+	var statusFilter, typeFilter []interface{}
+	for _, status := range query["status"] {
+		switch status {
+		case "active":
+			statusFilter = append(statusFilter, true)
+		case "inactive":
+			statusFilter = append(statusFilter, false)
+		}
+	}
+	for _, routeType := range query["route_type"] {
+		switch routeType {
+		case "site":
+			typeFilter = append(typeFilter, schema.EgressTypeCIDR)
+		case "apps":
+			typeFilter = append(typeFilter, schema.EgressTypeApp, schema.EgressTypeDomain)
+		case "internet":
+			typeFilter = append(typeFilter, schema.EgressTypeInternet)
+		}
+	}
+	filters := []dbtypes.Option{
+		dbtypes.WithFilter("status", statusFilter...),
+		dbtypes.WithFilter("egress_type", typeFilter...),
+		egressNATFilter(query["nat"]),
+		egressSearchFilter(query.Get("q"), network),
+	}
+
+	e := schema.Egress{Network: network.Name}
+	list, err := e.ListByNetwork(r.Context(), append(filters, dbtypes.InDescOrder("created_at"), dbtypes.WithPagination(page, perPage))...)
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(fmt.Errorf("error listing egress resources: %w", err), logic.Internal))
+		return
+	}
+	total, err := e.CountByNetwork(r.Context(), filters...)
+	if err != nil {
+		logic.ReturnErrorResponse(w, r, logic.FormatError(fmt.Errorf("error counting egress resources: %w", err), logic.Internal))
+		return
+	}
+	logic.ReturnSuccessResponseWithJson(w, r, models.PaginatedResponse{Data: list, Page: page, PerPage: perPage, Total: total, TotalPages: max(1, (total+perPage-1)/perPage)}, "fetched egress resource list")
+}
+
+// egressSearchFilter matches q against the egress itself, the host names of its peers and the names of its tags.
+func egressSearchFilter(q string, network *schema.Network) dbtypes.Option {
+	return func(tx *gorm.DB) *gorm.DB {
+		if q == "" {
+			return tx
+		}
+		fresh := tx.Session(&gorm.Session{NewDB: true})
+		// egress.nodes is keyed by node id, egress.tags by "<network>.<tag name>".
+		peers := dbtypes.WithSearchQuery(q, "h.name")(fresh.Table("nodes_v1 n").Select("n.id").
+			Joins("JOIN hosts_v1 h ON CAST(h.id AS TEXT) = n.host_id").
+			Where("n.network_id = ?", network.ID))
+		tags := dbtypes.WithSearchQuery(q, "name")(fresh.Table("tags_v1").Select("CAST(? AS TEXT) || name", network.Name+".").
+			Where("network_id = ?", network.ID))
+		return tx.Where(
+			dbtypes.WithSearchQuery(q, "name", "description", "range", "virtual_range", "domains")(fresh).
+				Or(expr.WhereHasKeyIn("egresses.nodes", peers)).
+				Or(expr.WhereHasKeyIn("egresses.tags", tags)),
+		)
+	}
+}
+
+// egressNATFilter matches any of the given NAT modes: disabled, direct or virtual.
+func egressNATFilter(modes []string) dbtypes.Option {
+	return func(tx *gorm.DB) *gorm.DB {
+		var conds []string
+		var args []interface{}
+		for _, mode := range modes {
+			switch mode {
+			case "disabled":
+				conds = append(conds, "nat = ?")
+				args = append(args, false)
+			case "direct":
+				conds = append(conds, "(nat = ? AND mode <> ?)")
+				args = append(args, true, schema.VirtualNAT)
+			case "virtual":
+				conds = append(conds, "(nat = ? AND mode = ?)")
+				args = append(args, true, schema.VirtualNAT)
+			}
+		}
+		if len(conds) == 0 {
+			return tx
+		}
+		return tx.Where("("+strings.Join(conds, " OR ")+")", args...)
+	}
+}
+
 // @Summary     Update Egress Resource
 // @Router      /api/v1/egress [put]
 // @Tags        Egress
@@ -358,7 +488,7 @@ func updateEgress(w http.ResponseWriter, r *http.Request) {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(errors.New("network mismatch"), "badrequest"))
 		return
 	}
-	if err := logic.EnforceAPIKeyNetworkIfPresent(r.Context(), e.Network, schema.APIKeyPermissionModify); err != nil {
+	if err := logic.EnforceRequestNetworkInTenant(r, e.TenantID, e.Network); err != nil {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Forbidden))
 		return
 	}
@@ -578,7 +708,7 @@ func deleteEgress(w http.ResponseWriter, r *http.Request) {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.BadReq))
 		return
 	}
-	if err := logic.EnforceAPIKeyNetworkIfPresent(r.Context(), e.Network, schema.APIKeyPermissionModify); err != nil {
+	if err := logic.EnforceRequestNetworkInTenant(r, e.TenantID, e.Network); err != nil {
 		logic.ReturnErrorResponse(w, r, logic.FormatError(err, logic.Forbidden))
 		return
 	}
@@ -615,7 +745,7 @@ func deleteEgress(w http.ResponseWriter, r *http.Request) {
 	for _, acl := range acls {
 
 		for i := len(acl.Dst) - 1; i >= 0; i-- {
-			if acl.Dst[i].ID == models.EgressID && acl.Dst[i].Value == id {
+			if acl.Dst[i].ID == schema.EgressID && acl.Dst[i].Value == id {
 				acl.Dst = append(acl.Dst[:i], acl.Dst[i+1:]...)
 			}
 		}

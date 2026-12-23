@@ -142,6 +142,11 @@ type PaginatedResponse struct {
 	PerPage    int         `json:"per_page"`
 	Total      int         `json:"total"`
 	TotalPages int         `json:"total_pages"`
+	Metadata   *Metadata   `json:"metadata,omitempty"`
+}
+
+type Metadata struct {
+	Filters map[string][]string `json:"filters"`
 }
 
 // OnboardingStatus tells the UI whether to show the first-network onboarding flow.
@@ -282,6 +287,9 @@ type HostPull struct {
 	ReplacePeers            bool                             `json:"replace_peers"`
 	AddressIdentityMap      map[string]PeerIdentity          `json:"address_identity_map"`
 	SshAuthorizedIdentities map[string]SSHAuthorizedIdentity `json:"ssh_authorized_identities"`
+	// ClearAutoRelayThrottle tells netclient to wipe its local auto-relay
+	// signal throttle cache (e.g. after reset_failovered pull).
+	ClearAutoRelayThrottle bool `json:"clear_auto_relay_throttle"`
 }
 
 // NodeGet - struct for a single node get response
@@ -320,6 +328,7 @@ type ServerConfig struct {
 	Broker                      string `yaml:"broker"`
 	IsPro                       bool   `yaml:"isee" json:"Is_EE"`
 	TrafficKey                  []byte `yaml:"traffickey"`
+	MLKEMKey                    []byte `yaml:"mlkem_key" json:",omitempty"`
 	MetricInterval              string `yaml:"metric_interval"`
 	MetricsPort                 int    `yaml:"metrics_port"`
 	IPDetectionInterval         int    `yaml:"ip_detection_interval"`
@@ -329,6 +338,7 @@ type ServerConfig struct {
 	EndpointDetection           bool   `yaml:"endpoint_detection"`
 	DefaultDomain               string `yaml:"default_domain"`
 	PeerConnectionCheckInterval string `yaml:"peer_connection_check_interval"`
+	PqcRotationInterval         string `yaml:"pqc_rotation_interval" json:"pqc_rotation_interval"`
 	OldAClsSupport              bool   `json:"-"`
 }
 
@@ -511,10 +521,10 @@ type BulkDeleteResponse struct {
 // Set Count to create that many clients with generated IDs, or set Clients to
 // create those specific configs. Exactly one of the two is required.
 type BulkCreateExtClientRequest struct {
-	IngressGatewayID string             `json:"gateway_id"`
-	Count            int                `json:"count,omitempty"`
-	Clients          []CustomExtClient  `json:"clients,omitempty"`
-	Tags             []string           `json:"tags,omitempty"`
+	IngressGatewayID string            `json:"gateway_id"`
+	Count            int               `json:"count,omitempty"`
+	Clients          []CustomExtClient `json:"clients,omitempty"`
+	Tags             []string          `json:"tags,omitempty"`
 }
 
 // BulkCreateExtClientError reports a single failed item in a bulk create.

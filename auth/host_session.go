@@ -138,7 +138,7 @@ func joinHostToNetworks(ctx context.Context, key models.EnrollmentKey, host *sch
 			logic.LogEvent(ctx, &models.Event{
 				Action: schema.JoinHostToNet,
 				Source: models.Subject{
-					ID:   key.Value,
+					ID:   key.ID,
 					Name: sourceName,
 					Type: schema.EnrollmentKeySub,
 				},

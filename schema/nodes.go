@@ -12,6 +12,8 @@ import (
 	dbtypes "github.com/gravitl/netmaker/db/types"
 	"github.com/gravitl/netmaker/scope"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const nodesTable = "nodes_v1"
@@ -65,7 +67,7 @@ type Node struct {
 	// SelectedInternetEgressID is the internet-type egress this node uses as its exit node (empty = none).
 	SelectedInternetEgressID          string                                `json:"selected_internet_egress_id"`
 	AutoRelayedPeers                  datatypes.JSONType[map[string]string] `json:"auto_relayed_peers"`
-	Tags                              datatypes.JSONMap                     `json:"tags"`
+	Tags                              datatypes.JSONMap                     `gorm:"-" json:"tags"`
 	PostureCheckSeverity              Severity                              `json:"posture_check_severity"`
 	PostureCheckLastEvaluationCycleID string                                `json:"posture_check_last_evaluation_cycle_id"`
 	PostureCheckLastEvaluatedAt       time.Time                             `json:"posture_check_last_evaluated_at"`
@@ -81,7 +83,7 @@ func (n *Node) TableName() string {
 }
 
 func (n *Node) Create(ctx context.Context) error {
-	return db.FromContext(ctx).Model(&Node{}).Create(n).Error
+	return db.FromContext(ctx).Model(&Node{}).Omit(clause.Associations).Create(n).Error
 }
 
 func (n *Node) Get(ctx context.Context, options ...dbtypes.Option) error {
@@ -123,11 +125,24 @@ func (n *Node) GetByNetworkAndAddress6(ctx context.Context) error {
 }
 
 func (n *Node) Update(ctx context.Context) error {
-	return db.FromContext(ctx).Model(&Node{}).Where("id = ?", n.ID).Updates(n).Error
+	return db.FromContext(ctx).Model(&Node{}).Where("id = ?", n.ID).Omit(clause.Associations).Updates(n).Error
 }
 
-func (n *Node) Upsert(ctx context.Context) error {
-	return db.FromContext(ctx).Save(n).Error
+// UpdateAll updates every column of an existing node. It returns
+// gorm.ErrRecordNotFound if the node no longer exists instead of recreating it.
+func (n *Node) UpdateAll(ctx context.Context) error {
+	result := db.FromContext(ctx).Model(&Node{}).
+		Where("id = ?", n.ID).
+		Select("*").
+		Omit(clause.Associations).
+		Updates(n)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 func (n *Node) Delete(ctx context.Context) error {
@@ -461,38 +476,6 @@ func (n *Node) UpdateRelayedClients(ctx context.Context) error {
 		Error
 }
 
-func (n *Node) AssignTag(ctx context.Context, tag string, options ...dbtypes.Option) error {
-	query := db.FromContext(ctx).Model(&Node{})
-	for _, opt := range options {
-		query = opt(query)
-	}
-	if n.ID != "" {
-		query = query.Where("id = ?", n.ID)
-	}
-
-	return query.UpdateColumn(
-		"tags",
-		expr.Merge(
-			"tags",
-			map[string]interface{}{
-				tag: struct{}{},
-			},
-		),
-	).Error
-}
-
-func (n *Node) UnassignTag(ctx context.Context, tag string, options ...dbtypes.Option) error {
-	query := db.FromContext(ctx).Model(&Node{})
-	for _, opt := range options {
-		query = opt(query)
-	}
-	if n.ID != "" {
-		query = query.Where("id = ?", n.ID)
-	}
-
-	return query.UpdateColumn("tags", expr.Remove("tags", tag)).Error
-}
-
 func (n *Node) UpdateLastCheckIn(ctx context.Context) error {
 	return db.FromContext(ctx).Model(&Node{}).
 		Where("id = ?", n.ID).
@@ -553,6 +536,17 @@ func (n *Node) SetAutoRelayedPeer(ctx context.Context, peerID, autoRelayGwID str
 	return db.FromContext(ctx).Model(&Node{}).
 		Where("id = ?", n.ID).
 		UpdateColumn("auto_relayed_peers", expr.Set("auto_relayed_peers", peerID, autoRelayGwID)).
+		Error
+}
+
+// RemoveAutoRelayedPeer deletes a single peerID key from auto_relayed_peers
+// without rewriting the rest of the map (or any other column), matching
+// SetAutoRelayedPeer so concurrent pair updates on the same node cannot
+// clobber each other.
+func (n *Node) RemoveAutoRelayedPeer(ctx context.Context, peerID string) error {
+	return db.FromContext(ctx).Model(&Node{}).
+		Where("id = ?", n.ID).
+		UpdateColumn("auto_relayed_peers", expr.Remove("auto_relayed_peers", peerID)).
 		Error
 }
 

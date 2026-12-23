@@ -16,6 +16,7 @@ import (
 	"os"
 	"strings"
 
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -49,10 +50,25 @@ const (
 	Lte Op = "<="
 )
 
+// sqliteKeyEscaper escapes the characters that would end, or start an escape
+// in, a quoted JSONPath label.
+var sqliteKeyEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
+// sqliteLabel returns key as a quoted JSONPath label, e.g. "netmaker.asdfasdf".
+func sqliteLabel(key string) string {
+	return `"` + sqliteKeyEscaper.Replace(key) + `"`
+}
+
 // sqlitePath returns a JSONPath string that safely handles keys containing
-// dots or other special characters, e.g. $."netmaker.asdfasdf"
+// dots, quotes or other special characters, e.g. $."netmaker.asdfasdf"
 func sqlitePath(key string) string {
-	return fmt.Sprintf(`$."%s"`, key)
+	return "$." + sqliteLabel(key)
+}
+
+// sqliteNestedPath returns the JSONPath of key inside the object at parent,
+// e.g. $."prefs"."theme".
+func sqliteNestedPath(parent, key string) string {
+	return "$." + sqliteLabel(parent) + "." + sqliteLabel(key)
 }
 
 // keyVar returns the bind value addressing key: the key itself on Postgres,
@@ -124,6 +140,24 @@ func Remove(col string, keys ...string) clause.Expr {
 		return clause.Expr{
 			SQL:  fmt.Sprintf("json_remove(%s, %s)", col, strings.TrimSuffix(strings.Repeat("?, ", len(keys)), ", ")),
 			Vars: vars,
+		}
+	}
+}
+
+// RemoveNested deletes key from the object at parent inside col.
+//
+//	db.Model(&u).UpdateColumn("meta", expr.RemoveNested("meta", "prefs", "theme"))
+func RemoveNested(col, parent, key string) clause.Expr {
+	switch d := CurrentDialect(); d {
+	case DialectPostgres:
+		return clause.Expr{
+			SQL:  fmt.Sprintf("%s #- ARRAY[?::text, ?::text]", col),
+			Vars: []interface{}{parent, key},
+		}
+	default:
+		return clause.Expr{
+			SQL:  fmt.Sprintf("json_remove(%s, ?)", col),
+			Vars: []interface{}{sqliteNestedPath(parent, key)},
 		}
 	}
 }
@@ -230,6 +264,39 @@ func WhereHasKey(col, key string) clause.Expr {
 		return clause.Expr{SQL: fmt.Sprintf("jsonb_exists(%s, ?::text)", col), Vars: []interface{}{keyVar(d, key)}}
 	default:
 		return clause.Expr{SQL: fmt.Sprintf("json_type(%s, ?) IS NOT NULL", col), Vars: []interface{}{keyVar(d, key)}}
+	}
+}
+
+// WhereHasNestedKey matches rows where key is present in the object at parent
+// inside col, whatever its value (including JSON null).
+//
+//	db.Where(expr.WhereHasNestedKey("meta", "prefs", "theme")).Find(&rows)
+func WhereHasNestedKey(col, parent, key string) clause.Expr {
+	switch CurrentDialect() {
+	case DialectPostgres:
+		return clause.Expr{SQL: fmt.Sprintf("jsonb_exists(%s->?::text, ?::text)", col), Vars: []interface{}{parent, key}}
+	default:
+		return clause.Expr{SQL: fmt.Sprintf("json_type(%s, ?) IS NOT NULL", col), Vars: []interface{}{sqliteNestedPath(parent, key)}}
+	}
+}
+
+// WhereHasKeyIn matches rows where any key of col is returned by query, a
+// single-column subquery.
+//
+//	db.Where(expr.WhereHasKeyIn("meta", db.Table("themes").Select("name"))).Find(&rows)
+func WhereHasKeyIn(col string, query *gorm.DB) clause.Expr {
+	switch CurrentDialect() {
+	case DialectPostgres:
+		// A nil map is stored as JSON null, which jsonb_object_keys rejects.
+		return clause.Expr{
+			SQL:  fmt.Sprintf("EXISTS (SELECT 1 FROM jsonb_object_keys(CASE WHEN jsonb_typeof(%s) = 'object' THEN %s ELSE '{}'::jsonb END) AS t(key) WHERE t.key IN (?))", col, col),
+			Vars: []interface{}{query},
+		}
+	default:
+		return clause.Expr{
+			SQL:  fmt.Sprintf("EXISTS (SELECT 1 FROM json_each(%s) AS t WHERE t.key IN (?))", col),
+			Vars: []interface{}{query},
+		}
 	}
 }
 

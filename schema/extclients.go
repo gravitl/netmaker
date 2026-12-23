@@ -35,6 +35,16 @@ type Extclient struct {
 	Address    string `json:"address"`
 	Address6   string `json:"address6"`
 
+	// EnableStaticPQC opts this ExtClient into a server-managed WireGuard PSK
+	// (STATIC mode). Existing clients stay false until explicitly enabled.
+	EnableStaticPQC bool `json:"enable_static_pqc"`
+	// StaticPSKEnc is AES-GCM sealed PSK material (base64). Never expose via APIs.
+	StaticPSKEnc string `json:"-"`
+	// StaticPSKVersion increments on generate/regenerate for audit/UI.
+	StaticPSKVersion int `json:"static_psk_version"`
+	// StaticPSKUpdatedAt is when the sealed PSK was last written.
+	StaticPSKUpdatedAt *time.Time `json:"static_psk_updated_at,omitempty"`
+
 	IngressGatewayID       string `json:"ingressgatewayid"`
 	IngressGatewayEndpoint string `json:"ingressgatewayendpoint"`
 
@@ -62,7 +72,7 @@ type Extclient struct {
 	// the way a Node would.
 	DeniedACLs           datatypes.JSONType[map[string]struct{}] `json:"deniednodeacls"`
 	RemoteAccessClientID string                                  `json:"remote_access_client_id"`
-	Tags                 datatypes.JSONType[map[TagID]struct{}]  `json:"tags"`
+	Tags                 datatypes.JSONType[map[TagID]struct{}]  `gorm:"-" json:"tags"`
 	OS                   string                                  `json:"os"`
 	OSFamily             string                                  `json:"os_family"`
 	OSVersion            string                                  `json:"os_version"`

@@ -2,6 +2,7 @@ package email
 
 import (
 	"fmt"
+	"html"
 
 	proLogic "github.com/gravitl/netmaker/pro/logic"
 	"github.com/gravitl/netmaker/schema"
@@ -47,7 +48,7 @@ func (invite UserInvitedMail) GetBody(info Notification) string {
 	content = content.WithHtml("</ol>")
 
 	if !servercfg.DeployedByOperator() {
-		connectionID := fmt.Sprintf("api.%s", servercfg.GetNmBaseDomain())
+		connectionID := html.EscapeString(fmt.Sprintf("api.%s", servercfg.GetNmBaseDomain()))
 		content = content.
 			WithParagraph("Important Information:").
 			WithHtml("<ul>").

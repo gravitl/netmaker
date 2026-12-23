@@ -77,7 +77,7 @@ func registerDevice(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		errType := logic.Internal
 		switch {
-		case strings.HasPrefix(err.Error(), "error verifying host's identity"):
+		case errors.Is(err, logic.ErrHostVerificationFailed):
 			errType = logic.UnAuthorized
 		case err.Error() == "host does not belong to user",
 			err.Error() == "host already registered to another user",
@@ -169,7 +169,7 @@ func joinDeviceNetwork(w http.ResponseWriter, r *http.Request) {
 	ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
 	go func() {
 		if g, err := logic.LoadPeerGraph(ctx); err == nil {
-			_ = mq.PublishSingleHostPeerUpdate(ctx, g, host, nil, nil, nil, false, nil)
+			_ = mq.PublishSingleHostPeerUpdate(ctx, g, host, nil, nil, nil, false, false, "", nil)
 		}
 		_ = mq.PublishPeerUpdate(ctx, false)
 	}()
@@ -209,7 +209,7 @@ func leaveDeviceNetwork(w http.ResponseWriter, r *http.Request) {
 	ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
 	go func() {
 		if g, err := logic.LoadPeerGraph(ctx); err == nil {
-			_ = mq.PublishSingleHostPeerUpdate(ctx, g, host, []schema.Host{*host}, node, nil, false, nil)
+			_ = mq.PublishSingleHostPeerUpdate(ctx, g, host, []schema.Host{*host}, node, nil, false, false, "", nil)
 		}
 		_ = mq.PublishDeletedNodePeerUpdate(ctx, host, node)
 	}()
@@ -347,7 +347,7 @@ func selectDeviceExitNode(w http.ResponseWriter, r *http.Request) {
 	ctx := scope.WithContext(db.WithContext(context.Background()), scope.Level(r.Context()), scope.ID(r.Context()))
 	go func() {
 		if g, err := logic.LoadPeerGraph(ctx); err == nil {
-			_ = mq.PublishSingleHostPeerUpdate(ctx, g, host, nil, nil, nil, false, nil)
+			_ = mq.PublishSingleHostPeerUpdate(ctx, g, host, nil, nil, nil, false, false, "", nil)
 		}
 		_ = mq.PublishPeerUpdate(ctx, false)
 	}()
