@@ -289,9 +289,9 @@ func listEgress(w http.ResponseWriter, r *http.Request) {
 // @Security    oauth
 // @Produce     json
 // @Param       network query string true "Network ID"
-// @Param       status query []string false "Filter by status" Enums(active, inactive)
-// @Param       nat query []string false "Filter by NAT mode" Enums(disabled, direct, virtual)
-// @Param       route_type query []string false "Filter by route type" Enums(site, apps, internet)
+// @Param       status query []string false "Filter by status" Enums(active, inactive) collectionFormat(multi)
+// @Param       nat query []string false "Filter by NAT mode" Enums(disabled, direct, virtual) collectionFormat(multi)
+// @Param       route_type query []string false "Filter by route type" Enums(site, apps, internet) collectionFormat(multi)
 // @Param       q query string false "Search across name, description, range, virtual range, domains, peer names and tag names"
 // @Param       page query int false "Page number"
 // @Param       per_page query int false "Items per page"

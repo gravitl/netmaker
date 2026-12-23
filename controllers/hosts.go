@@ -289,7 +289,7 @@ func getHosts(w http.ResponseWriter, r *http.Request) {
 // @Security    oauth
 // @Produce     json
 // @Param       os query []string false "Filter by OS" Enums(windows, linux, darwin)
-// @Param       version query []string false "Filter by device (netclient) version (repeatable)"
+// @Param       version query []string false "Filter by device (netclient) version (repeatable)" collectionFormat(multi)
 // @Param       q query string false "Search across fields"
 // @Param       not_in_network query []string false "Exclude hosts that have a node in this network (repeatable)"
 // @Param       exclude_owned query bool false "Exclude user-owned devices (hosts registered via the desktop/device flow)"

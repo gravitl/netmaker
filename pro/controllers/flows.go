@@ -424,10 +424,10 @@ func flowLogsConn(w http.ResponseWriter, r *http.Request) clickhouse.Conn {
 // @Param       network_id query string false "Filter by network ID"
 // @Param       from query string false "Only sessions active at or after this time (RFC3339)"
 // @Param       to query string false "Only sessions active at or before this time (RFC3339)"
-// @Param       src_type []query string false "Source type filter (user, node, extclient)"
+// @Param       src_type query []string false "Source type filter (user, node, extclient)" collectionFormat(multi)
 // @Param       src_id query string false "Source entity ID filter"
 // @Param       username query string false "Sessions of this user (same as src_type=user&src_id=<username>)"
-// @Param       dst_type []query string false "Destination type filter"
+// @Param       dst_type query []string false "Destination type filter" collectionFormat(multi)
 // @Param       dst_id query string false "Destination filter: entity ID (egress route, node, extclient, user or DNS name) or IP, as returned in dst_id"
 // @Param       status query string false "Session status filter (active, inactive)"
 // @Param       page query int false "Page number"
