@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/gravitl/netmaker/db"
+	"github.com/gravitl/netmaker/db/expr"
 	dbtypes "github.com/gravitl/netmaker/db/types"
 	"github.com/gravitl/netmaker/scope"
 	"gorm.io/datatypes"
@@ -67,6 +68,16 @@ func (r *MetricsRecord) Upsert(ctx context.Context) error {
 
 func (r *MetricsRecord) Delete(ctx context.Context) error {
 	return db.FromContext(ctx).Where(fmt.Sprintf("key = ? AND %s.tenant_id = ?", metricsRecordsTable), r.Key, scope.ID(ctx)).Delete(r).Error
+}
+
+// RemovePeer removes the peer from the connectivity of every metrics record.
+func (*MetricsRecord) RemovePeer(ctx context.Context, peerID string) error {
+	query := db.FromContext(ctx).Model(&MetricsRecord{}).
+		Where(expr.WhereHasNestedKey("value", "connectivity", peerID))
+	if tenantID := scope.ID(ctx); tenantID != "" {
+		query = dbtypes.WithFilter(fmt.Sprintf("%s.tenant_id", metricsRecordsTable), tenantID)(query)
+	}
+	return query.UpdateColumn("value", expr.RemoveNested("value", "connectivity", peerID)).Error
 }
 
 func (*MetricsRecord) List(ctx context.Context) ([]MetricsRecord, error) {

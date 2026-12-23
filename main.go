@@ -302,7 +302,10 @@ func runMessageQueue(wg *sync.WaitGroup, ctx context.Context) {
 					err.Error(),
 				)
 			}
-			if err := logic.DeleteNode(ctx, node, true); err != nil {
+			// scoped to the node's tenant, so that its metrics, and the
+			// cached metrics of its peers, are cleaned up.
+			nodeCtx := scope.WithContext(ctx, scope.TenantScope, node.TenantID)
+			if err := logic.DeleteNode(nodeCtx, node, true); err != nil {
 				slog.Error(
 					"error deleting expired node",
 					"nodeid",

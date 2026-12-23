@@ -67,6 +67,14 @@ func LoadNodeMetricsToCache(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if removeDeletedPeers(ctx, records) {
+		// reloaded, rather than edited in memory, so that only what is stored
+		// gets cached.
+		records, err = (&schema.MetricsRecord{}).List(ctx)
+		if err != nil {
+			return err
+		}
+	}
 	for _, r := range records {
 		if servercfg.CacheEnabled() {
 			storeMetricsInCache(ctx, r.Key, r.Value.Data())
@@ -74,6 +82,54 @@ func LoadNodeMetricsToCache(ctx context.Context) error {
 	}
 	slog.Info("metrics loading done")
 	return nil
+}
+
+// livePeerIDs returns the IDs that can be keys of a metrics record's
+// connectivity: those of the nodes and of the ext clients.
+func livePeerIDs(ctx context.Context) (map[string]struct{}, error) {
+	nodes, err := logic.GetAllNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	clients, err := logic.GetAllExtClients(ctx)
+	if err != nil {
+		return nil, err
+	}
+	live := make(map[string]struct{}, len(nodes)+len(clients))
+	for i := range nodes {
+		live[nodes[i].ID.String()] = struct{}{}
+	}
+	for i := range clients {
+		live[clients[i].ClientID] = struct{}{}
+	}
+	return live, nil
+}
+
+// removeDeletedPeers removes the peers that no longer exist from the
+// connectivity of the metrics records, e.g. nodes deleted before their removal
+// from the metrics of their peers was reliable. Each peer is removed with
+// RemovePeer, so that metrics saved meanwhile aren't overwritten. Reports
+// whether any was removed.
+func removeDeletedPeers(ctx context.Context, records []schema.MetricsRecord) bool {
+	live, err := livePeerIDs(ctx)
+	if err != nil {
+		slog.Error("failed to list peers, skipping removal of deleted peers from metrics", "error", err)
+		return false
+	}
+	deleted := make(map[string]struct{})
+	for _, r := range records {
+		for id := range r.Value.Data().Connectivity {
+			if _, ok := live[id]; !ok {
+				deleted[id] = struct{}{}
+			}
+		}
+	}
+	for id := range deleted {
+		if err := (&schema.MetricsRecord{}).RemovePeer(ctx, id); err != nil {
+			slog.Error("failed to remove deleted peer from metrics", "peer", id, "error", err)
+		}
+	}
+	return len(deleted) > 0
 }
 
 // GetMetrics - gets the metrics
@@ -125,27 +181,20 @@ func DeleteMetrics(ctx context.Context, nodeid string) error {
 
 // DeleteNodeMetricsFromPeers - removes a deleted node's entry from all peers' connectivity maps
 func DeleteNodeMetricsFromPeers(ctx context.Context, nodeID string) {
-	peers, err := logic.GetAllNodes(ctx)
-	if err != nil {
-		slog.Error("failed to fetch nodes for peer metrics cleanup", "error", err)
+	// a single update, so that removals of nodes deleted together can't undo
+	// each other, as a read, edit and write of each peer's metrics would.
+	if err := (&schema.MetricsRecord{}).RemovePeer(ctx, nodeID); err != nil {
+		slog.Error("failed to remove deleted node from peer metrics", "deleted_node", nodeID, "error", err)
 		return
 	}
-	for _, peer := range peers {
-		peerID := peer.ID.String()
-		if peerID == nodeID {
-			continue
-		}
-		peerMetrics, err := GetMetrics(ctx, peerID)
-		if err != nil || peerMetrics.Connectivity == nil {
-			continue
-		}
-		if _, exists := peerMetrics.Connectivity[nodeID]; exists {
-			delete(peerMetrics.Connectivity, nodeID)
-			if err := UpdateMetrics(ctx, peerID, peerMetrics); err != nil {
-				slog.Error("failed to update peer metrics after removing deleted node",
-					"peer", peerID, "deleted_node", nodeID, "error", err)
+	if servercfg.CacheEnabled() {
+		// the cached metrics that list the node are reloaded on their next read.
+		getTenantMetricsCache(scope.ID(ctx)).Range(func(key, value any) bool {
+			if _, ok := value.(models.Metrics).Connectivity[nodeID]; ok {
+				deleteMetricsFromCache(ctx, key.(string))
 			}
-		}
+			return true
+		})
 	}
 }
 

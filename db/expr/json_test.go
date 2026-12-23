@@ -55,3 +55,35 @@ func TestKeysAreBound(t *testing.T) {
 		})
 	}
 }
+
+func TestNestedKeysAreBound(t *testing.T) {
+	const key = `o'brien{x}@corp.com`
+	tests := []struct {
+		dialect string
+		remove  string
+		hasKey  string
+		vars    []interface{}
+	}{
+		{"sqlite", "json_remove(m, ?)", "json_type(m, ?) IS NOT NULL", []interface{}{`$."p"."o'brien{x}@corp.com"`}},
+		{"postgres", "m #- ARRAY[?::text, ?::text]", "jsonb_exists(m->?::text, ?::text)", []interface{}{"p", key}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.dialect, func(t *testing.T) {
+			t.Setenv("DATABASE", tt.dialect)
+
+			rm := RemoveNested("m", "p", key)
+			assert.Equal(t, tt.remove, rm.SQL)
+			assert.Equal(t, tt.vars, rm.Vars)
+
+			hk := WhereHasNestedKey("m", "p", key)
+			assert.Equal(t, tt.hasKey, hk.SQL)
+			assert.Equal(t, tt.vars, hk.Vars)
+		})
+	}
+}
+
+func TestSQLiteKeysAreEscaped(t *testing.T) {
+	t.Setenv("DATABASE", "sqlite")
+	assert.Equal(t, []interface{}{`$."a\"b\\c"`}, Remove("m", `a"b\c`).Vars)
+	assert.Equal(t, []interface{}{`$."p\""."a\"b\\c"`}, RemoveNested("m", `p"`, `a"b\c`).Vars)
+}
