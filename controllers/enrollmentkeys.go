@@ -233,7 +233,7 @@ func regenerateEnrollmentKeyToken(w http.ResponseWriter, r *http.Request) {
 		},
 		TriggeredBy: r.Header.Get("user"),
 		Target: models.Subject{
-			ID:   newKey.Value,
+			ID:   newKey.ID,
 			Name: enrollmentKeyName(newKey),
 			Type: schema.EnrollmentKeySub,
 		},
@@ -277,7 +277,7 @@ func deleteEnrollmentKey(w http.ResponseWriter, r *http.Request) {
 		},
 		TriggeredBy: r.Header.Get("user"),
 		Target: models.Subject{
-			ID:   keyID,
+			ID:   key.ID,
 			Name: enrollmentKeyName(key),
 			Type: schema.EnrollmentKeySub,
 		},
@@ -392,7 +392,7 @@ func createEnrollmentKey(w http.ResponseWriter, r *http.Request) {
 		},
 		TriggeredBy: r.Header.Get("user"),
 		Target: models.Subject{
-			ID:   newKey.Value,
+			ID:   newKey.ID,
 			Name: enrollmentKeyName(newKey),
 			Type: schema.EnrollmentKeySub,
 		},
@@ -457,7 +457,7 @@ func updateEnrollmentKey(w http.ResponseWriter, r *http.Request) {
 		},
 		TriggeredBy: r.Header.Get("user"),
 		Target: models.Subject{
-			ID:   newKey.Value,
+			ID:   newKey.ID,
 			Name: enrollmentKeyName(newKey),
 			Type: schema.EnrollmentKeySub,
 		},
@@ -640,7 +640,7 @@ func enrollmentKeyName(key *schema.EnrollmentKey) string {
 		return key.Name
 	}
 	if key != nil {
-		return key.Value
+		return key.ID
 	}
 	return ""
 }
