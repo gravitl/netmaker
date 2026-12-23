@@ -8025,7 +8025,7 @@ paths:
           type: string
         name: os
         type: array
-      - collectionFormat: csv
+      - collectionFormat: multi
         description: Filter by device (netclient) version (repeatable)
         in: query
         items:
@@ -11187,7 +11187,7 @@ paths:
         name: network
         required: true
         type: string
-      - collectionFormat: csv
+      - collectionFormat: multi
         description: Filter by status
         in: query
         items:
@@ -11197,7 +11197,7 @@ paths:
           type: string
         name: status
         type: array
-      - collectionFormat: csv
+      - collectionFormat: multi
         description: Filter by NAT mode
         in: query
         items:
@@ -11208,7 +11208,7 @@ paths:
           type: string
         name: nat
         type: array
-      - collectionFormat: csv
+      - collectionFormat: multi
         description: Filter by route type
         in: query
         items:
