@@ -73,6 +73,9 @@ func NetworkPermissionsCheck(username string, r *http.Request) error {
 	}
 
 	if userRole.Slug == schema.Auditor {
+		if r.Header.Get("TARGET_RSRC") == schema.EnrollmentKeysRsrc.String() {
+			return errors.New("access denied")
+		}
 		if r.Method == http.MethodGet {
 			return nil
 		} else {
@@ -246,7 +249,7 @@ func TenantPermissionsCheck(username string, r *http.Request) error {
 		return nil
 	}
 	if userRole.Slug == schema.Auditor {
-		if strings.Contains(r.URL.Path, "/api/v1/enrollment-keys") {
+		if r.Header.Get("TARGET_RSRC") == schema.EnrollmentKeysRsrc.String() {
 			return errors.New("access denied")
 		}
 		if r.Method == http.MethodGet {
