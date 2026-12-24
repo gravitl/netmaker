@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gravitl/netmaker/grpc/internal/batch"
 	"github.com/gravitl/netmaker/grpc/options"
 	"github.com/gravitl/netmaker/servercfg"
 	"google.golang.org/grpc"
@@ -26,8 +27,7 @@ type GrpcClient struct {
 	conn   *grpc.ClientConn
 	stream FlowService_StreamFlowsClient
 
-	mu     sync.Mutex
-	events []*FlowEvent
+	queue *batch.Queue[*FlowEvent]
 
 	stopCh chan struct{}
 	wg     sync.WaitGroup
@@ -42,6 +42,7 @@ func NewGrpcClient(serverAddr string, optFns ...func(*options.Options)) *GrpcCli
 	return &GrpcClient{
 		serverAddr: serverAddr,
 		opts:       opts,
+		queue:      batch.NewQueue[*FlowEvent]("flow", opts.BatchSize),
 		stopCh:     make(chan struct{}),
 	}
 }
@@ -70,6 +71,7 @@ func (c *GrpcClient) Start() error {
 func (c *GrpcClient) Stop() error {
 	close(c.stopCh)
 	c.wg.Wait()
+	c.queue.Report(true)
 
 	if c.conn != nil {
 		return c.conn.Close()
@@ -78,11 +80,7 @@ func (c *GrpcClient) Stop() error {
 }
 
 func (c *GrpcClient) Export(event *FlowEvent) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	c.events = append(c.events, event)
-	if len(c.events) >= c.opts.BatchSize {
+	if c.queue.Push(event) {
 		go c.flush()
 	}
 	return nil
@@ -106,20 +104,9 @@ func (c *GrpcClient) batchLoop() {
 }
 
 func (c *GrpcClient) flush() {
-	c.mu.Lock()
-	if len(c.events) == 0 {
-		c.mu.Unlock()
-		return
-	}
-	evs := c.events
-	c.events = nil
-	c.mu.Unlock()
-
-	env := &FlowEnvelope{Events: evs}
-
-	if err := c.sendWithRetries(env); err != nil {
-		fmt.Println("[flow] permanently dropped batch:", err)
-	}
+	c.queue.Flush(func(events []*FlowEvent) error {
+		return c.sendWithRetries(&FlowEnvelope{Events: events})
+	})
 }
 
 func (c *GrpcClient) sendWithRetries(env *FlowEnvelope) error {
