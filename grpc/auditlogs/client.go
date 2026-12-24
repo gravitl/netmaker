@@ -16,6 +16,9 @@ import (
 
 const DefaultAuditBatchTime = 5 * time.Second
 
+// ackTimeout bounds how long a batch may wait for the exporter's response.
+const ackTimeout = 10 * time.Second
+
 var (
 	defaultClient     *GrpcClient
 	defaultClientOnce sync.Once
@@ -25,13 +28,20 @@ type GrpcClient struct {
 	serverAddr string
 	opts       options.Options
 
+	ackTimeout time.Duration
+
+	// connMu guards conn, stream and cancel. It is held for a whole
+	// send/response exchange, since a stream allows only one at a time.
+	connMu sync.Mutex
 	conn   *grpc.ClientConn
 	stream AuditLogService_StreamAuditLogsClient
+	cancel context.CancelFunc
 
 	mu     sync.Mutex
 	events []*AuditLogEvent
 
 	batchLoopOnce sync.Once
+	flushCh       chan struct{}
 	stopCh        chan struct{}
 	wg            sync.WaitGroup
 }
@@ -46,6 +56,8 @@ func NewAuditLogsGrpcClient(serverAddr string, optFns ...func(*options.Options))
 	return &GrpcClient{
 		serverAddr: serverAddr,
 		opts:       opts,
+		ackTimeout: ackTimeout,
+		flushCh:    make(chan struct{}, 1),
 		stopCh:     make(chan struct{}),
 	}
 }
@@ -65,12 +77,14 @@ func Client() *GrpcClient {
 }
 
 func (c *GrpcClient) Start() error {
+	c.connMu.Lock()
 	err := c.connect()
+	c.connMu.Unlock()
 	if err != nil {
 		return err
 	}
 
-	defaultClient.ensureBatchLoop()
+	c.ensureBatchLoop()
 	return nil
 }
 
@@ -78,19 +92,23 @@ func (c *GrpcClient) Stop() error {
 	close(c.stopCh)
 	c.wg.Wait()
 
-	if c.conn != nil {
-		return c.conn.Close()
-	}
-	return nil
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	return c.disconnect()
 }
 
+// Export queues an event. It never waits for the network: a full batch only
+// wakes the batch loop, which is the one goroutine that sends.
 func (c *GrpcClient) Export(event *AuditLogEvent) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	c.events = append(c.events, event)
 	if len(c.events) >= c.opts.BatchSize {
-		go c.flush()
+		select {
+		case c.flushCh <- struct{}{}:
+		default: // a flush is already pending
+		}
 	}
 	return nil
 }
@@ -112,28 +130,48 @@ func (c *GrpcClient) batchLoop() {
 		select {
 		case <-ticker.C:
 			c.flush()
+		case <-c.flushCh:
+			c.flush()
 		case <-c.stopCh:
 			c.flush()
+			c.mu.Lock()
+			if len(c.events) > 0 {
+				fmt.Printf("[auditlogs] stopped with %d undelivered events\n", len(c.events))
+			}
+			c.mu.Unlock()
 			return
 		}
 	}
 }
 
+// flush sends the queued events in batches of at most BatchSize. It gives up at
+// the first batch that cannot be delivered and leaves the rest for the next flush.
 func (c *GrpcClient) flush() {
+	for {
+		evs := c.nextBatch()
+		if len(evs) == 0 {
+			return
+		}
+
+		if err := c.sendWithRetries(&AuditLogEnvelope{Events: evs}); err != nil {
+			fmt.Println("[auditlogs] permanently dropped batch:", err)
+			return
+		}
+	}
+}
+
+// nextBatch removes and returns up to BatchSize events from the queue.
+func (c *GrpcClient) nextBatch() []*AuditLogEvent {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	n := min(len(c.events), max(c.opts.BatchSize, 1))
+	evs := c.events[:n:n]
+	c.events = c.events[n:]
 	if len(c.events) == 0 {
-		c.mu.Unlock()
-		return
+		c.events = nil // let go of the events already sent
 	}
-	evs := c.events
-	c.events = nil
-	c.mu.Unlock()
-
-	env := &AuditLogEnvelope{Events: evs}
-
-	if err := c.sendWithRetries(env); err != nil {
-		fmt.Println("[auditlogs] permanently dropped batch:", err)
-	}
+	return evs
 }
 
 func (c *GrpcClient) sendWithRetries(env *AuditLogEnvelope) error {
@@ -152,20 +190,32 @@ func (c *GrpcClient) sendWithRetries(env *AuditLogEnvelope) error {
 	return fmt.Errorf("retry limit exceeded: %w", err)
 }
 
+// sendOnce sends one batch and waits for its response, for at most ackTimeout.
+// A stream that failed or timed out is discarded, so that a late response is
+// never taken for the response to another batch.
 func (c *GrpcClient) sendOnce(env *AuditLogEnvelope) error {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+
 	if c.stream == nil {
-		if err := c.reconnect(); err != nil {
+		time.Sleep(c.opts.RetryBackoff)
+		if err := c.connect(); err != nil {
 			return err
 		}
 	}
 
-	if err := c.stream.Send(env); err != nil {
-		return c.handleStreamError(err)
+	// Send and Recv take no deadline of their own, canceling the stream unblocks both.
+	timer := time.AfterFunc(c.ackTimeout, c.cancel)
+	resp, err := c.exchange(env)
+	timedOut := !timer.Stop()
+	if err != nil || timedOut {
+		_ = c.disconnect()
 	}
-
-	resp, err := c.stream.Recv()
 	if err != nil {
-		return c.handleStreamError(err)
+		if timedOut {
+			return fmt.Errorf("no response within %s: %w", c.ackTimeout, err)
+		}
+		return err
 	}
 
 	if !resp.Success {
@@ -175,37 +225,60 @@ func (c *GrpcClient) sendOnce(env *AuditLogEnvelope) error {
 	return nil
 }
 
+// exchange sends one batch on the current stream and reads its response.
+func (c *GrpcClient) exchange(env *AuditLogEnvelope) (*AuditLogResponse, error) {
+	if err := c.stream.Send(env); err != nil {
+		return nil, streamError(err)
+	}
+
+	resp, err := c.stream.Recv()
+	if err != nil {
+		return nil, streamError(err)
+	}
+	return resp, nil
+}
+
+// connect replaces the current connection, if any, with a new one and opens a
+// stream on it. connMu must be held.
 func (c *GrpcClient) connect() error {
+	_ = c.disconnect()
+
 	conn, err := grpc.NewClient(c.serverAddr, grpc.WithTransportCredentials(c.opts.TLSCreds))
 	if err != nil {
 		return fmt.Errorf("dial: %w", err)
 	}
 
-	c.conn = conn
-
-	stream, err := NewAuditLogServiceClient(conn).StreamAuditLogs(context.Background())
+	// The context has to outlive this call, so bound only the opening of the stream.
+	ctx, cancel := context.WithCancel(context.Background())
+	timer := time.AfterFunc(c.ackTimeout, cancel)
+	stream, err := NewAuditLogServiceClient(conn).StreamAuditLogs(ctx)
+	timer.Stop()
 	if err != nil {
+		cancel()
+		_ = conn.Close()
 		return fmt.Errorf("open stream: %w", err)
 	}
 
-	c.stream = stream
+	c.conn, c.stream, c.cancel = conn, stream, cancel
 	return nil
 }
 
-func (c *GrpcClient) reconnect() error {
-	if c.conn != nil {
-		_ = c.conn.Close()
+// disconnect cancels the stream and closes the connection. The next send opens
+// new ones. connMu must be held.
+func (c *GrpcClient) disconnect() error {
+	if c.conn == nil {
+		return nil
 	}
-	c.stream = nil
-	time.Sleep(c.opts.RetryBackoff)
-	return c.connect()
+
+	c.cancel()
+	err := c.conn.Close()
+	c.conn, c.stream, c.cancel = nil, nil, nil
+	return err
 }
 
-func (c *GrpcClient) handleStreamError(err error) error {
+// streamError describes an error returned by the stream.
+func streamError(err error) error {
 	if err == io.EOF {
-		if recErr := c.reconnect(); recErr != nil {
-			return recErr
-		}
 		return fmt.Errorf("stream closed: %w", err)
 	}
 
