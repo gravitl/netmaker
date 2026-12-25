@@ -334,7 +334,7 @@ func runMessageQueue(wg *sync.WaitGroup, ctx context.Context) {
 
 func setVerbosity() {
 	verbose := int(servercfg.GetVerbosity())
-	logger.Verbosity = verbose
+	logger.SetVerbosity(verbose)
 	logLevel := &slog.LevelVar{}
 	replace := func(groups []string, a slog.Attr) slog.Attr {
 		if a.Key == slog.SourceKey {
