@@ -615,7 +615,7 @@ func getNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hostPeerUpdate, err := g.PeerUpdateForHost(r.Context(), node.Network, host, nil, nil, nil)
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) && !errors.Is(err, logic.ErrIncompletePeerUpdate) {
 		logger.Log(
 			0,
 			r.Header.Get("user"),

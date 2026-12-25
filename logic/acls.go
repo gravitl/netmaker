@@ -3493,8 +3493,12 @@ func nodeMatchesAclTagSet(n models.Node, tags map[string]struct{}, matchAll bool
 }
 
 func GetAclRuleForInetGw(targetnode models.Node) (rules map[string]models.AclRule) {
+	return getAclRuleForInetGw(db.WithContext(context.TODO()), targetnode)
+}
+
+func getAclRuleForInetGw(ctx context.Context, targetnode models.Node) (rules map[string]models.AclRule) {
 	rules = make(map[string]models.AclRule)
-	ctx := scope.WithContext(db.WithContext(context.TODO()), scope.TenantScope, targetnode.TenantID)
+	ctx = scope.WithContext(ctx, scope.TenantScope, targetnode.TenantID)
 	if targetnode.IsInternetGateway || NodeIsInternetEgressRouter(ctx, targetnode.ID.String(), targetnode.Network) {
 		aclRule := models.AclRule{
 			ID:              fmt.Sprintf("%s-inet-gw-internal-rule", targetnode.ID.String()),

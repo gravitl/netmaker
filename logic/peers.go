@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"strconv"
 	"sync"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 	"github.com/gravitl/netmaker/db"
@@ -45,6 +46,13 @@ func InvalidateHostPeerCaches(ctx context.Context) {
 	hostPeerUpdateCacheMu.Lock()
 	delete(hostPeerUpdateCache, tenantID)
 	hostPeerUpdateCacheMu.Unlock()
+}
+
+// InvalidateHostPeerUpdate discards a snapshot after an incomplete update or deletion.
+func InvalidateHostPeerUpdate(ctx context.Context, hostID string) {
+	hostPeerUpdateCacheMu.Lock()
+	defer hostPeerUpdateCacheMu.Unlock()
+	delete(hostPeerUpdateCache[scope.ID(ctx)], hostID)
 }
 
 // StoreHostPeerUpdate - caches a computed HostPeerUpdate for a host.
@@ -237,6 +245,12 @@ func aclOpenBothSides(acl models.Acl) bool {
 func (g *PeerGraph) PeerUpdateForHost(ctx context.Context, network string, host *schema.Host, deletedHosts []schema.Host, deletedNode *models.Node, deletedClients []models.ExtClient) (hostPeerUpdate models.HostPeerUpdate, err error) {
 	if host == nil {
 		return models.HostPeerUpdate{}, errors.New("host is nil")
+	}
+
+	// Route and ACL builders share the update context but cannot return lookup errors.
+	var incomplete atomic.Bool
+	if deletedNode == nil && len(deletedHosts) == 0 && len(deletedClients) == 0 {
+		ctx = context.WithValue(ctx, extClientLookupFailedKey{}, &incomplete)
 	}
 
 	// User devices: do not calculate client-side firewall rules. Desktop netclient
@@ -800,7 +814,7 @@ func (g *PeerGraph) PeerUpdateForHost(ctx context.Context, network string, host 
 					},
 				}
 				if !networkAllowAll {
-					inetEgressInfo.EgressFwRules = GetAclRuleForInetGw(node)
+					inetEgressInfo.EgressFwRules = getAclRuleForInetGw(ctx, node)
 				}
 				hostPeerUpdate.FwUpdate.EgressInfo[e.ID] = inetEgressInfo
 			}
@@ -840,7 +854,7 @@ func (g *PeerGraph) PeerUpdateForHost(ctx context.Context, network string, host 
 					},
 				}
 				if !networkAllowAll {
-					inetEgressInfo.EgressFwRules = GetAclRuleForInetGw(node)
+					inetEgressInfo.EgressFwRules = getAclRuleForInetGw(ctx, node)
 				}
 				hostPeerUpdate.FwUpdate.EgressInfo[fmt.Sprintf("%s-%s", node.ID.String(), "inet")] = inetEgressInfo
 			}
@@ -896,6 +910,9 @@ func (g *PeerGraph) PeerUpdateForHost(ctx context.Context, network string, host 
 				})
 			}
 		}
+	}
+	if incomplete.Load() {
+		return hostPeerUpdate, ErrIncompletePeerUpdate
 	}
 	return hostPeerUpdate, nil
 }
