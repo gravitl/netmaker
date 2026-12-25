@@ -373,41 +373,44 @@ func reInit(ctx context.Context, curr, new models.ServerSettings, force bool) {
 	// On ManageSSH disable, forced or not, disable ManageSSH for all hosts.
 	// On force EnablePQC enable, enable EnablePQC for hosts that support it.
 	// On EnablePQC disable, forced or not, disable EnablePQC for all hosts.
-	if force || !new.EnableFlowLogs || !new.NetclientAutoUpdate || !new.ManageSSH || !new.EnablePQC {
-		if curr.NetclientAutoUpdate != new.NetclientAutoUpdate ||
-			curr.EnableFlowLogs != new.EnableFlowLogs ||
-			curr.ManageSSH != new.ManageSSH ||
-			curr.EnablePQC != new.EnablePQC {
-			hosts, _ := (&schema.Host{}).ListAll(ctx)
-			for _, host := range hosts {
-				if curr.NetclientAutoUpdate != new.NetclientAutoUpdate {
-					host.AutoUpdate = new.NetclientAutoUpdate
-				}
-				if curr.EnableFlowLogs != new.EnableFlowLogs {
-					host.EnableFlowLogs = new.EnableFlowLogs
-				}
-				if curr.ManageSSH != new.ManageSSH {
-					host.ManageSSH = new.ManageSSH
-				}
-				if curr.EnablePQC != new.EnablePQC {
-					if new.EnablePQC {
-						host.EnablePQC = logic.HostSupportsPQC(host.Version)
-					} else {
-						host.EnablePQC = false
-					}
-				}
-				_ = host.Upsert(ctx)
-				_ = mq.HostUpdate(&models.HostUpdate{
-					Action: models.UpdateHost,
-					Host:   host,
-				})
+	// Each setting is checked on its own, so one that is off does not let
+	// another one reach the hosts without force.
+	autoUpdate := appliesToHosts(curr.NetclientAutoUpdate, new.NetclientAutoUpdate, force)
+	flowLogs := appliesToHosts(curr.EnableFlowLogs, new.EnableFlowLogs, force)
+	manageSSH := appliesToHosts(curr.ManageSSH, new.ManageSSH, force)
+	enablePQC := appliesToHosts(curr.EnablePQC, new.EnablePQC, force)
+	if autoUpdate || flowLogs || manageSSH || enablePQC {
+		hosts, _ := (&schema.Host{}).ListAll(ctx)
+		for _, host := range hosts {
+			if autoUpdate {
+				host.AutoUpdate = new.NetclientAutoUpdate
 			}
+			if flowLogs {
+				host.EnableFlowLogs = new.EnableFlowLogs
+			}
+			if manageSSH {
+				host.ManageSSH = new.ManageSSH
+			}
+			if enablePQC {
+				host.EnablePQC = new.EnablePQC && logic.HostSupportsPQC(host.Version)
+			}
+			_ = host.Upsert(ctx)
+			_ = mq.HostUpdate(&models.HostUpdate{
+				Action: models.UpdateHost,
+				Host:   host,
+			})
 		}
 	}
 	if new.CleanUpInterval != curr.CleanUpInterval {
 		logic.RestartHook(logic.GetTenantNetworkHookID(ctx), time.Duration(new.CleanUpInterval)*time.Minute)
 	}
 	go mq.PublishPeerUpdate(ctx, false)
+}
+
+// appliesToHosts reports whether a changed tenant setting is written to the
+// existing hosts: always when it is turned off, only with force when turned on.
+func appliesToHosts(curr, new, force bool) bool {
+	return curr != new && (force || !new)
 }
 
 func identifySettingsUpdateAction(old, new models.ServerSettings) schema.Action {
