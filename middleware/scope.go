@@ -7,14 +7,17 @@ import (
 	"sync/atomic"
 
 	"github.com/gravitl/netmaker/db"
+	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/logic"
 	"github.com/gravitl/netmaker/schema"
 	"github.com/gravitl/netmaker/scope"
+	"gorm.io/gorm"
 )
 
 var (
 	errMissingTenantID = errors.New("X-Tenant-ID header is required")
 	errTenantNotFound  = errors.New("tenant not found")
+	errTenantLookup    = errors.New("failed to look up tenant")
 	errMissingOrgID    = errors.New("X-Organization-ID header is required")
 	errOrgNotFound     = errors.New("organization not found")
 )
@@ -77,6 +80,11 @@ func Scope(level scope.Scope, next http.Handler) http.HandlerFunc {
 			} else {
 				canonicalID, err := resolveTenantID(r, id)
 				if err != nil {
+					if !errors.Is(err, gorm.ErrRecordNotFound) {
+						logger.Log(0, "failed to look up tenant:", err.Error())
+						logic.ReturnErrorResponse(w, r, logic.FormatError(errTenantLookup, logic.Internal))
+						return
+					}
 					logic.ReturnErrorResponse(w, r, logic.FormatError(errTenantNotFound, logic.BadReq))
 					return
 				}

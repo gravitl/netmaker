@@ -1551,6 +1551,10 @@ func authenticateHost(response http.ResponseWriter, request *http.Request) {
 	if err != nil {
 		errorResponse.Code = http.StatusBadRequest
 		errorResponse.Message = err.Error()
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			errorResponse.Code = http.StatusInternalServerError
+			errorResponse.Message = "failed to retrieve host"
+		}
 		logger.Log(0, request.Header.Get("user"),
 			"error retrieving host: ", authRequest.ID, err.Error())
 		logic.ReturnErrorResponse(response, request, errorResponse)
@@ -1576,8 +1580,8 @@ func authenticateHost(response http.ResponseWriter, request *http.Request) {
 
 	tokenString, err := logic.CreateJWT(authRequest.ID, authRequest.MacAddress, "")
 	if tokenString == "" {
-		errorResponse.Code = http.StatusUnauthorized
-		errorResponse.Message = "unauthorized"
+		errorResponse.Code = http.StatusInternalServerError
+		errorResponse.Message = "failed to create token"
 		logger.Log(0, request.Header.Get("user"),
 			fmt.Sprintf("%s: %v", errorResponse.Message, err))
 		logic.ReturnErrorResponse(response, request, errorResponse)
